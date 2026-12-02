@@ -68,7 +68,7 @@ if sys.stdout is None or sys.stderr is None:
 # Configuration
 # -----------------------------------------------------------------------------
 APP_ID = "download-song"
-VERSION = "2.3.4"
+VERSION = "2.3.5"
 PORT_RANGE = [7879, 7880, 7881, 7882, 7883]
 
 HOME = os.path.expanduser("~")
@@ -174,6 +174,21 @@ def safe_filename(name):
     return name[:170] or "Unknown Track"
 
 
+def _hidden_proc_kwargs():
+    """Prevent Windows console popups when pythonw.exe spawns CLI tools."""
+    if not sys.platform.startswith("win"):
+        return {}
+    kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    try:
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        kw["startupinfo"] = si
+    except Exception:
+        pass
+    return kw
+
+
 def find_ffmpeg():
     exe = shutil.which("ffmpeg")
     if exe:
@@ -196,7 +211,8 @@ FFMPEG = find_ffmpeg()
 def have_ytdlp():
     try:
         r = subprocess.run([sys.executable, "-m", "yt_dlp", "--version"],
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=20,
+                           **_hidden_proc_kwargs())
         return r.returncode == 0
     except Exception:
         return False
@@ -400,6 +416,7 @@ def pick_folder_dialog(initial_dir):
         r = subprocess.run(
             ["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", ps],
             capture_output=True, text=True, timeout=120,
+            **_hidden_proc_kwargs(),
         )
         chosen = (r.stdout or "").strip()
         return chosen if chosen else None
@@ -721,7 +738,8 @@ def ytdlp_fetch_audio(video_id, dest_dir, use_cookies=True):
         log("[yt-dlp] using cookies.txt")
     cmd += ["https://www.youtube.com/watch?v=%s" % video_id]
 
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
+                       **_hidden_proc_kwargs())
     produced = [os.path.join(dest_dir, f) for f in os.listdir(dest_dir)
                 if not f.endswith(".part") and os.path.isfile(os.path.join(dest_dir, f))]
     if r.returncode != 0 or not produced:
@@ -738,7 +756,8 @@ def ytdlp_fetch_audio_vr(video_id, dest_dir):
            "--no-progress", "--extractor-args", "youtube:player_client=android_vr",
            "-f", "bestaudio/best", "-o", out_tmpl,
            "https://www.youtube.com/watch?v=%s" % video_id]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
+                       **_hidden_proc_kwargs())
     produced = [os.path.join(dest_dir, f) for f in os.listdir(dest_dir)
                 if not f.endswith(".part") and os.path.isfile(os.path.join(dest_dir, f))]
     if r.returncode != 0 or not produced:
@@ -790,7 +809,8 @@ def convert_to_mp3(src, dest_mp3, meta, cover_bytes=None, quality="v0", embed_ta
             cmd += ["-metadata", "comment=https://open.spotify.com/track/%s" % meta["spotify_id"]]
     cmd += [dest_mp3]
 
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=240,
+                       **_hidden_proc_kwargs())
     if cover_tmp:
         try:
             os.remove(cover_tmp)
@@ -830,7 +850,8 @@ def _ytdlp_search(query):
     r = subprocess.run(
         [sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-warnings",
          "--get-id", "ytsearch1:%s" % query],
-        capture_output=True, text=True, timeout=60)
+        capture_output=True, text=True, timeout=60,
+        **_hidden_proc_kwargs())
     for line in (r.stdout or "").splitlines():
         line = line.strip()
         if re.fullmatch(r"[A-Za-z0-9_-]{11}", line):
