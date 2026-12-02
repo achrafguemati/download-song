@@ -1,6 +1,6 @@
 // NAME: Download Song
 // AUTHOR: achrafguemati
-// VERSION: 2.3.3
+// VERSION: 2.3.4
 // DESCRIPTION: Download Spotify tracks, playlists, and albums as tagged MP3s into
 // Local Files. Clean single context-menu action, playlist subfolder support, interactive
 // popups with Open Song / Open Folder actions, and Download Settings in the Profile menu.
@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.3.3";
+  const VERSION = "2.3.4";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -245,20 +245,21 @@
       main [role="row"][data-ds-uri] .main-trackList-rowSectionEnd {
         position: relative !important; overflow: visible !important;
       }
-      .ds3-row-btn {
+      main [role="row"] .ds3-row-btn {
         position: absolute; right: calc(100% + 6px); top: 50%; transform: translateY(-50%);
         display: inline-flex; align-items: center; justify-content: center;
         width: 26px; height: 26px; border: none; border-radius: 50%;
         background: transparent; color: var(--spice-subtext, #b3b3b3);
-        cursor: pointer; opacity: 0; pointer-events: none; padding: 0; z-index: 2;
+        cursor: pointer; opacity: 0 !important; pointer-events: none; padding: 0; z-index: 2;
         transition: opacity .12s ease, color .12s ease, background .12s ease, transform .08s ease;
       }
       main [role="row"][data-pu-unplayable="true"] .ds3-row-btn,
       main [role="row"]:has(.pu-row-sign) .ds3-row-btn {
         right: calc(100% + 34px);
       }
-      [role="row"]:hover .ds3-row-btn, .ds3-row-btn.is-busy {
-        opacity: 1; pointer-events: auto;
+      main [role="row"]:hover .ds3-row-btn,
+      main [role="row"] .ds3-row-btn.is-busy {
+        opacity: 1 !important; pointer-events: auto;
       }
       .ds3-row-btn:hover { color: var(--spice-button, #1ed760); background: rgba(30,215,96,.12); transform: translateY(-50%) scale(1.1); }
       .ds3-row-btn:active { transform: translateY(-50%) scale(.94); }
