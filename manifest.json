@@ -1,11 +1,11 @@
 [
   {
     "name": "Download Song",
-    "description": "Download any Spotify song as a real MP3 — buttons on search results, right-click menu, and player bar. Finds the best YouTube match, streams via Invidious, converts with ffmpeg into Spotify Local Files. No API keys.",
+    "description": "Download any Spotify song as a real MP3 - buttons on search results, right-click menu, and player bar. Finds the best YouTube match, streams via Invidious, converts with ffmpeg into Spotify Local Files. No API keys.",
     "preview": "preview.png",
     "main": "download-song.js",
     "readme": "README.md",
-    "branch": "v2.0.2",
+    "branch": "v2.1.0",
     "authors": [
       {
         "name": "achrafguemati",
@@ -20,7 +20,9 @@
       "invidious",
       "search-results",
       "context-menu",
-      "player-bar"
+      "player-bar",
+      "autostart",
+      "resumable"
     ]
   }
 ]

@@ -1,16 +1,15 @@
 // NAME: Download Song
 // AUTHOR: achrafguemati
-// VERSION: 2.0.0
-// DESCRIPTION: Download any Spotify song as a real MP3 — buttons on search result rows, a
-// right-click context-menu entry, and a player-bar button. Finds the best YouTube match with
-// the same engine as "Play Unavailable"/"Open in YouTube", then hands the exact videoId to a
-// tiny local server that streams through Invidious and converts with ffmpeg into Spotify
-// Local Files. Zero API keys. Graceful web/yt-dlp fallback on the server.
+// VERSION: 2.1.0
+// DESCRIPTION: Download any Spotify track as a real MP3 into Local Files. Buttons on
+// search-result rows, a right-click context menu, and a player-bar button. Finds the
+// best YouTube match, then hands the videoId to a local helper that streams through
+// Invidious and converts with ffmpeg. Zero API keys, automatic server discovery.
 
 (function DownloadSong() {
   "use strict";
 
-  const GUARD = "__downloadSongV2";
+  const GUARD = "__downloadSongV3";
   if (window[GUARD]) return;
 
   if (!Spicetify || !Spicetify.ContextMenu || !Spicetify.Player ||
@@ -22,17 +21,27 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.0.2";
-  const SERVER = "http://localhost:7879";
+  const VERSION = "2.1.0";
+  const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
+  const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const MAX_PARALLEL = 3;
   const POLL_MS = 700;
-  const JOB_TIMEOUT_MS = 5 * 60 * 1000;
+  const JOB_TIMEOUT_MS = 8 * 60 * 1000;
+  const MAX_SELECTION = 50;
+
+  const QUALITY_KEY = "download-song:quality";
+  const QUALITY_LABELS = {
+    v0: "Best (V0 ~245 kbps)",
+    "320": "320 kbps",
+    "256": "256 kbps",
+    "192": "192 kbps",
+    "128": "128 kbps",
+  };
 
   const TRACK_URI_RE = /^spotify:track:([A-Za-z0-9]{22})$/;
   const TRACK_DEFS = ["getTrack", "queryTrack", "fetchTrack", "track"];
-  const SEARCH_DEFS = ["searchDesktop", "searchModalResults", "searchTracks"];
 
-  // YouTube search backends (search only — streaming happens on the server).
+  // Search backends (search only — streaming happens on the server).
   const PIPED_INSTANCES = [
     "https://api.piped.private.coffee",
     "https://pipedapi.ducks.party",
@@ -62,12 +71,15 @@
   const downloadedSet = new Set();   // spotify track ids present in Local Files
   const busyUris = new Set();        // uris currently downloading
   const queue = [];                  // pending uris
+
   let running = 0;
+  let serverBase = null;
+  let serverPort = null;
   let serverUp = false;
+  let serverTools = {};
   let setupDone = false;
   let setupNotified = false;
   let warnedServerDown = false;
-  let serverTools = {};
 
   // ───────────────────────────────────────────────────────────────────────────
   // Utilities
@@ -76,6 +88,7 @@
     try { Spicetify.showNotification(msg, isError); }
     catch { console[isError ? "error" : "log"]("[download-song]", msg); }
   }
+  function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
   function trackId(uri) {
     const m = TRACK_URI_RE.exec(uri || "");
@@ -103,86 +116,95 @@
     const m = String(urlOrId).match(/(?:v=|\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{11})/);
     return m ? m[1] : null;
   }
-  function escapeHtml(str) {
-    return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  }
-  function safeFilename(str) {
-    return String(str || "").replace(/[<>:"/\\|?*\x00-\x1F]/g, "").trim().slice(0, 180);
-  }
   function debounce(fn, ms) {
     let t = null;
     return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+  }
+
+  function getQuality() {
+    try {
+      const q = Spicetify.LocalStorage && Spicetify.LocalStorage.get(QUALITY_KEY);
+      return QUALITY_LABELS[q] ? q : "v0";
+    } catch { return "v0"; }
+  }
+  function setQuality(q) {
+    try {
+      if (Spicetify.LocalStorage) Spicetify.LocalStorage.set(QUALITY_KEY, q);
+    } catch {}
+    notify("Download quality: " + (QUALITY_LABELS[q] || q));
   }
 
   // ───────────────────────────────────────────────────────────────────────────
   // Styles
   // ───────────────────────────────────────────────────────────────────────────
   function injectStyles() {
-    if (document.getElementById("ds2-styles")) return;
+    if (document.getElementById("ds3-styles")) return;
     const s = document.createElement("style");
-    s.id = "ds2-styles";
+    s.id = "ds3-styles";
     s.textContent = `
-      /* Row download button */
-      .ds2-row-btn {
+      .ds3-row-btn {
         display: inline-flex; align-items: center; justify-content: center;
         width: 28px; height: 28px; border: none; border-radius: 50%;
         background: transparent; color: var(--spice-subtext, #b3b3b3);
         cursor: pointer; opacity: 0; flex-shrink: 0; margin-left: 4px; padding: 0;
         transition: opacity .12s ease, color .12s ease, background .12s ease, transform .08s ease;
       }
-      [role="row"]:hover .ds2-row-btn, .ds2-row-btn.is-busy, .ds2-row-btn.is-done {
+      [role="row"]:hover .ds3-row-btn, .ds3-row-btn.is-busy, .ds3-row-btn.is-done {
         opacity: 1;
       }
-      .ds2-row-btn:hover { color: var(--spice-button, #1ed760); background: rgba(30,215,96,.12); transform: scale(1.12); }
-      .ds2-row-btn:active { transform: scale(.95); }
-      .ds2-row-btn.is-busy { color: var(--spice-button, #1ed760); pointer-events: none; }
-      .ds2-row-btn.is-busy svg { animation: ds2-spin 1s linear infinite; }
-      .ds2-row-btn.is-done { color: #1ed760; cursor: default; }
-      @keyframes ds2-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+      .ds3-row-btn:hover { color: var(--spice-button, #1ed760); background: rgba(30,215,96,.12); transform: scale(1.12); }
+      .ds3-row-btn:active { transform: scale(.95); }
+      .ds3-row-btn.is-busy { color: var(--spice-button, #1ed760); pointer-events: none; }
+      .ds3-row-btn.is-busy svg { animation: ds3-spin 1s linear infinite; }
+      .ds3-row-btn.is-done { color: #1ed760; cursor: default; }
+      @keyframes ds3-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
-      /* Player bar button + status dot */
-      #ds2-player-btn {
+      #ds3-player-btn {
         position: relative; background: none; border: none; cursor: pointer;
         color: var(--spice-subtext, #aaa); padding: 8px; display: flex;
         align-items: center; justify-content: center; border-radius: 50%;
         transition: color .15s, transform .1s;
       }
-      #ds2-player-btn:hover { color: var(--spice-button, #1db954); transform: scale(1.08); }
-      #ds2-player-btn:active { transform: scale(.95); }
-      #ds2-player-btn.is-busy svg { animation: ds2-spin 1s linear infinite; }
-      #ds2-player-btn::after {
+      #ds3-player-btn:hover { color: var(--spice-button, #1db954); transform: scale(1.08); }
+      #ds3-player-btn:active { transform: scale(.95); }
+      #ds3-player-btn.is-busy svg { animation: ds3-spin 1s linear infinite; }
+      #ds3-player-btn::after {
         content: ""; position: absolute; top: 5px; right: 5px;
         width: 6px; height: 6px; border-radius: 50%;
         background: #b3261e; box-shadow: 0 0 0 2px var(--spice-player, #121212);
         transition: background .2s;
       }
-      #ds2-player-btn.server-up::after { background: #1ed760; }
+      #ds3-player-btn.server-up::after { background: #1ed760; }
 
-      /* Live progress toasts */
-      #ds2-toasts {
+      #ds3-toasts {
         position: fixed; right: 20px; bottom: 100px; z-index: 99999;
         display: flex; flex-direction: column; gap: 10px; pointer-events: none;
-        max-width: 340px;
+        max-width: 360px;
       }
-      .ds2-toast {
+      .ds3-toast {
         pointer-events: auto; background: #1f1f1f; color: #fff;
-        border-radius: 10px; padding: 12px 14px; width: 320px;
+        border-radius: 10px; padding: 12px 14px; width: 340px;
         box-shadow: 0 8px 28px rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.08);
-        animation: ds2-in .22s ease; font-family: var(--font-family, sans-serif);
+        animation: ds3-in .22s ease; font-family: var(--font-family, sans-serif);
       }
-      @keyframes ds2-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-      .ds2-toast-head { display: flex; align-items: center; gap: 10px; }
-      .ds2-toast-ic { width: 22px; height: 22px; flex-shrink: 0; color: #1ed760; display: flex; align-items: center; justify-content: center; }
-      .ds2-toast-ic.is-busy svg { animation: ds2-spin 1s linear infinite; }
-      .ds2-toast-ic.is-error { color: #f15e6c; }
-      .ds2-toast-txt { min-width: 0; flex: 1; }
-      .ds2-toast-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .ds2-toast-sub { font-size: 11.5px; color: #b3b3b3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
-      .ds2-toast-bar { height: 3px; border-radius: 2px; background: rgba(255,255,255,.12); margin-top: 10px; overflow: hidden; }
-      .ds2-toast-fill { height: 100%; width: 0%; background: #1ed760; border-radius: 2px; transition: width .3s ease; }
-      .ds2-toast.is-error .ds2-toast-fill { background: #f15e6c; }
-      .ds2-toast.is-done .ds2-toast-fill { background: #1ed760; }
+      @keyframes ds3-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+      .ds3-toast-head { display: flex; align-items: center; gap: 10px; }
+      .ds3-toast-ic { width: 22px; height: 22px; flex-shrink: 0; color: #1ed760; display: flex; align-items: center; justify-content: center; }
+      .ds3-toast-ic.is-busy svg { animation: ds3-spin 1s linear infinite; }
+      .ds3-toast-ic.is-error { color: #f15e6c; }
+      .ds3-toast-txt { min-width: 0; flex: 1; }
+      .ds3-toast-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .ds3-toast-sub { font-size: 11.5px; color: #b3b3b3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+      .ds3-toast-bar { height: 3px; border-radius: 2px; background: rgba(255,255,255,.12); margin-top: 10px; overflow: hidden; }
+      .ds3-toast-fill { height: 100%; width: 0%; background: #1ed760; border-radius: 2px; transition: width .3s ease; }
+      .ds3-toast.is-error .ds3-toast-fill { background: #f15e6c; }
+      .ds3-toast.is-done .ds3-toast-fill { background: #1ed760; }
+      .ds3-toast-action {
+        margin-top: 9px; display: inline-block; font-size: 12px; font-weight: 700;
+        color: #1ed760; cursor: pointer; background: none; border: none; padding: 0;
+        letter-spacing: .2px;
+      }
+      .ds3-toast-action:hover { text-decoration: underline; }
     `;
     document.head.appendChild(s);
   }
@@ -192,85 +214,150 @@
   const ICON_CHECK = `<svg width="16" height="16" viewBox="0 0 24 24" fill="#1ed760"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>`;
   const ICON_ERR = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 1 21h22L12 2zm1 15h-2v-2h2v2zm0-4h-2V9h2v4z"/></svg>`;
 
-  // Context-menu icons (Spicetify expects inline SVG strings here)
   const CTX_DL = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>`;
   const CTX_REDL = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M17.65 6.35A8 8 0 1 0 19.73 14h-2.08A6 6 0 1 1 12 6a5.9 5.9 0 0 1 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>`;
   const CTX_FOLDER = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>`;
+  const CTX_QUALITY = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg>`;
 
   // ───────────────────────────────────────────────────────────────────────────
   // Toasts
   // ───────────────────────────────────────────────────────────────────────────
   function toastRoot() {
-    let r = document.getElementById("ds2-toasts");
-    if (!r) { r = document.createElement("div"); r.id = "ds2-toasts"; document.body.appendChild(r); }
+    let r = document.getElementById("ds3-toasts");
+    if (!r) { r = document.createElement("div"); r.id = "ds3-toasts"; document.body.appendChild(r); }
     return r;
   }
   function showToast(id, title, sub, opts = {}) {
-    let el = document.getElementById("ds2-toast-" + id);
+    let el = document.getElementById("ds3-toast-" + id);
     if (!el) {
       el = document.createElement("div");
-      el.className = "ds2-toast";
-      el.id = "ds2-toast-" + id;
+      el.className = "ds3-toast";
+      el.id = "ds3-toast-" + id;
       el.innerHTML =
-        `<div class="ds2-toast-head">
-           <div class="ds2-toast-ic"></div>
-           <div class="ds2-toast-txt">
-             <div class="ds2-toast-title"></div>
-             <div class="ds2-toast-sub"></div>
+        `<div class="ds3-toast-head">
+           <div class="ds3-toast-ic"></div>
+           <div class="ds3-toast-txt">
+             <div class="ds3-toast-title"></div>
+             <div class="ds3-toast-sub"></div>
            </div>
          </div>
-         <div class="ds2-toast-bar"><div class="ds2-toast-fill"></div></div>`;
+         <div class="ds3-toast-bar"><div class="ds3-toast-fill"></div></div>
+         <button class="ds3-toast-action" type="button" style="display:none"></button>`;
       toastRoot().appendChild(el);
     }
-    el.querySelector(".ds2-toast-title").textContent = title;
-    el.querySelector(".ds2-toast-sub").textContent = sub || "";
-    const ic = el.querySelector(".ds2-toast-ic");
+    el.querySelector(".ds3-toast-title").textContent = title;
+    el.querySelector(".ds3-toast-sub").textContent = sub || "";
+    const ic = el.querySelector(".ds3-toast-ic");
     ic.classList.toggle("is-busy", !!opts.busy);
     ic.classList.toggle("is-error", !!opts.error);
     ic.innerHTML = opts.error ? ICON_ERR : (opts.busy ? ICON_SPIN : ICON_CHECK);
     el.classList.toggle("is-error", !!opts.error);
     el.classList.toggle("is-done", !!opts.done);
-    const fill = el.querySelector(".ds2-toast-fill");
+    const fill = el.querySelector(".ds3-toast-fill");
     fill.style.width = Math.max(0, Math.min(100, opts.progress ?? 0)) + "%";
+
+    const act = el.querySelector(".ds3-toast-action");
+    if (opts.actionLabel && opts.onAction) {
+      act.style.display = "inline-block";
+      act.textContent = opts.actionLabel;
+      act.onclick = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        hideToast(id);
+        try { opts.onAction(); } catch (err) { console.error("[download-song]", err); }
+      };
+    } else {
+      act.style.display = "none";
+      act.onclick = null;
+    }
+
     if (opts.autoHide) setTimeout(() => hideToast(id), opts.autoHide);
     return el;
   }
   function hideToast(id) {
-    const el = document.getElementById("ds2-toast-" + id);
+    const el = document.getElementById("ds3-toast-" + id);
     if (el) { el.style.opacity = "0"; el.style.transform = "translateY(8px)"; setTimeout(() => el.remove(), 220); }
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Server client
+  // Server client (auto-discovery across ports + hosts)
   // ───────────────────────────────────────────────────────────────────────────
-  async function apiGet(path, timeoutMs = 6000) {
+  async function fetchJson(url, timeoutMs) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(SERVER + path, { signal: ctrl.signal, cache: "no-store" });
+      const res = await fetch(url, { signal: ctrl.signal, cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       return await res.json();
     } finally { clearTimeout(t); }
   }
 
-  async function pingServer() {
+  async function pingCandidate(host, port) {
     try {
-      const d = await apiGet("/ping", 1500);
-      serverUp = !!(d && d.ok);
-      serverTools = d || {};
-    } catch { serverUp = false; }
+      const d = await fetchJson(`http://${host}:${port}/ping`, 900);
+      if (d && d.ok && d.app === "download-song") return { host, port, data: d };
+    } catch {}
+    return null;
+  }
+
+  async function detectServer() {
+    const pairs = [];
+    for (const port of SERVER_PORTS) for (const host of SERVER_HOSTS) pairs.push([host, port]);
+    const results = await Promise.all(pairs.map(([h, p]) => pingCandidate(h, p)));
+    const hit = results.find(Boolean);
+    if (hit) {
+      serverBase = `http://${hit.host}:${hit.port}`;
+      serverPort = hit.port;
+      serverUp = true;
+      serverTools = hit.data || {};
+    } else {
+      serverBase = null;
+      serverPort = null;
+      serverUp = false;
+      serverTools = {};
+    }
     updatePlayerDot();
     return serverUp;
+  }
+
+  async function refreshServerState() {
+    if (serverBase && serverPort) {
+      const hit = await pingCandidate(SERVER_HOSTS[0], serverPort);
+      if (hit) {
+        serverUp = true;
+        serverTools = hit.data || {};
+        updatePlayerDot();
+        return true;
+      }
+      serverBase = null;
+      serverPort = null;
+      serverUp = false;
+      setupDone = false;
+      updatePlayerDot();
+    }
+    return detectServer();
+  }
+
+  async function apiGet(path, timeoutMs = 6000) {
+    if (!serverBase) throw new Error("SERVER_OFFLINE");
+    try {
+      return await fetchJson(serverBase + path, timeoutMs);
+    } catch (e) {
+      if (e && (e.name === "TypeError" || e.name === "AbortError")) {
+        serverUp = false;
+        updatePlayerDot();
+      }
+      throw e;
+    }
   }
 
   async function ensureSetup() {
     if (setupDone) return;
     try {
-      const d = await apiGet("/setup", 4000);
+      const d = await apiGet("/setup", 5000);
       setupDone = true;
       if (d && d.added && !setupNotified) {
         setupNotified = true;
-        notify("Local Files folder registered — restart Spotify once to see downloaded songs");
+        notify("Local Files folder registered - restart Spotify once to see downloads");
       }
     } catch {}
   }
@@ -280,7 +367,7 @@
       .filter(([, v]) => v !== undefined && v !== null && v !== "")
       .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
       .join("&");
-    const d = await apiGet("/download?" + qs, 10000);
+    const d = await apiGet("/download?" + qs, 12000);
     if (!d || !d.jobId) throw new Error("No jobId from server");
     return d.jobId;
   }
@@ -288,23 +375,29 @@
   async function pollJob(jobId, onUpdate) {
     const deadline = Date.now() + JOB_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      let job;
+      let job = null;
       try { job = await apiGet("/job/" + jobId, 6000); }
-      catch { await new Promise(r => setTimeout(r, POLL_MS)); continue; }
-      if (onUpdate) onUpdate(job);
-      if (job.status === "done") return job;
-      if (job.status === "error") throw new Error(job.error || "Download failed");
-      await new Promise(r => setTimeout(r, POLL_MS));
+      catch (e) {
+        if (String(e && e.message) === "SERVER_OFFLINE") throw e;
+      }
+      if (job) {
+        if (onUpdate) onUpdate(job);
+        if (job.status === "done") return job;
+        if (job.status === "error") throw new Error(job.error || "Download failed");
+      }
+      await sleep(POLL_MS);
     }
     throw new Error("Download timed out");
   }
 
   async function loadHistory() {
     try {
-      const d = await apiGet("/history", 4000);
+      const d = await apiGet("/history", 5000);
       if (d && Array.isArray(d.items)) {
         downloadedSet.clear();
-        for (const it of d.items) if (it.spotify_id) downloadedSet.add(it.spotify_id);
+        for (const it of d.items) {
+          if (it.spotify_id && it.exists !== false) downloadedSet.add(it.spotify_id);
+        }
         refreshAllRowButtons();
       }
     } catch {}
@@ -316,7 +409,7 @@
   function extractArtists(t) {
     const out = [], seen = new Set();
     const push = (a) => {
-      const name = a && (a.profile && a.profile.name || a.name);
+      const name = a && ((a.profile && a.profile.name) || a.name);
       if (name && !seen.has(name)) { seen.add(name); out.push({ name, uri: a.uri || "" }); }
     };
     for (const arr of [t && t.artists && t.artists.items,
@@ -335,9 +428,9 @@
     return (src[0] && src[0].url) || "";
   }
 
-  // Read title/artists/cover straight from the rendered row (used only as a last resort).
+  // Read title/artists/cover from the rendered row (last resort).
   function domMeta(uri) {
-    const btn = document.querySelector(`.ds2-row-btn[data-ds-uri="${CSS.escape(uri)}"]`);
+    const btn = document.querySelector(`.ds3-row-btn[data-ds-uri="${CSS.escape(uri)}"]`);
     const row = btn && btn.closest('[role="row"]');
     if (!row) return null;
     const titleEl = row.querySelector(
@@ -358,7 +451,6 @@
     const defs = Spicetify.GraphQL && Spicetify.GraphQL.Definitions;
     const loader = Spicetify.Platform && Spicetify.Platform.GraphQLLoader;
 
-    // Fast path: current player item
     const cur = Spicetify.Player && Spicetify.Player.data && Spicetify.Player.data.item;
     if (cur && cur.uri === uri && cur.name) {
       const artists = (cur.artists || []).map(a => a && a.name).filter(Boolean);
@@ -380,7 +472,7 @@
         try {
           const res = await Promise.race([
             loader(def, { uri }),
-            new Promise((r) => setTimeout(() => r(null), 1400)),
+            new Promise((r) => setTimeout(() => r(null), 1600)),
           ]);
           const data = res && (res.data || res);
           const t = data && (data.trackUnion || data.track || data.trackV2 || data.track_v2);
@@ -398,23 +490,19 @@
         } catch {}
       }
     }
-    // Last resort: a title-only definition still gives us something to search with.
-    if (defs) {
-      const nameDef = defs.getTrackName;
-      if (nameDef && loader) {
-        try {
-          const res = await loader(nameDef, { uri });
-          const t = res && res.data && (res.data.trackUnion || res.data.track);
-          if (t && t.name) {
-            const merged = { uri, name: t.name, artists: cached.artists || [], album: cached.album || "", cover: cached.cover || "", durationMs: cached.durationMs || 0 };
-            metadataCache.set(uri, merged);
-            return merged;
-          }
-        } catch {}
-      }
+
+    if (defs && loader && defs.getTrackName) {
+      try {
+        const res = await loader(defs.getTrackName, { uri });
+        const t = res && res.data && (res.data.trackUnion || res.data.track);
+        if (t && t.name) {
+          const merged = { uri, name: t.name, artists: cached.artists || [], album: cached.album || "", cover: cached.cover || "", durationMs: cached.durationMs || 0 };
+          metadataCache.set(uri, merged);
+          return merged;
+        }
+      } catch {}
     }
 
-    // Absolute fallback: read the rendered row / DOM for this track.
     const dom = domMeta(uri);
     if (dom && dom.name) {
       const merged = { uri, name: dom.name, artists: dom.artists, album: cached.album || "", cover: dom.cover || cached.cover || "", durationMs: cached.durationMs || 0 };
@@ -426,17 +514,8 @@
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // YouTube best-match (same scoring engine as Play Unavailable)
+  // YouTube best match (same scoring engine as Play Unavailable)
   // ───────────────────────────────────────────────────────────────────────────
-  async function fetchJson(url, timeoutMs = 4000) {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, { signal: ctrl.signal });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      return await res.json();
-    } finally { clearTimeout(t); }
-  }
   async function searchPiped(base, q) {
     const d = await fetchJson(`${base}/search?q=${encodeURIComponent(q)}&filter=videos`, 3600);
     return (Array.isArray(d.items) ? d.items : []).map(it => {
@@ -500,6 +579,7 @@
     c._titleMatched = titleMatched;
     return score;
   }
+
   async function findBestMatch(meta) {
     if (!meta.name) return null;
     if (ytMatchCache.has(meta.uri)) return ytMatchCache.get(meta.uri);
@@ -533,12 +613,38 @@
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Download orchestration (queue + concurrency cap)
+  // Errors
+  // ───────────────────────────────────────────────────────────────────────────
+  function isTransient(err) {
+    const msg = String((err && err.message) || err || "");
+    return /SERVER_OFFLINE|Failed to fetch|NetworkError|AbortError|timed out|HTTP 5\d\d/i.test(msg);
+  }
+  function friendlyError(err) {
+    const msg = String((err && err.message) || err || "Unknown error");
+    if (msg === "SERVER_OFFLINE") return 'Server offline - run "install.bat" once';
+    if (/ffmpeg/i.test(msg)) return "ffmpeg missing - winget install Gyan.FFmpeg";
+    if (/timed out/i.test(msg)) return "Timed out - check your connection and retry";
+    if (/All download methods failed/i.test(msg)) return "All sources failed - retry in a moment";
+    if (/Could not read track/i.test(msg)) return "Could not read this track's metadata";
+    return msg.slice(0, 90);
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Download orchestration
   // ───────────────────────────────────────────────────────────────────────────
   function enqueue(uri, force = false) {
     if (!isTrackUri(uri)) return;
-    if (busyUris.has(uri)) { notify("Already downloading this track…"); return; }
-    if (!force && downloadedSet.has(trackId(uri))) { notify("Already downloaded"); return; }
+    const id = trackId(uri);
+
+    if (busyUris.has(uri)) { notify("Already downloading this track..."); return; }
+    if (!force && downloadedSet.has(id)) {
+      showToast("d" + id, "Already in Local Files", "Use Re-download to replace it", {
+        done: true, progress: 100, autoHide: 7000,
+        actionLabel: "Re-download",
+        onAction: () => enqueue(uri, true),
+      });
+      return;
+    }
     if (queue.some(q => q.uri === uri)) return;
     queue.push({ uri, force });
     processQueue();
@@ -559,62 +665,75 @@
     busyUris.add(uri);
     setRowState(uri);
     const toastId = "d" + id;
-    showToast(toastId, "Preparing download…", "", { busy: true, progress: 3 });
+    showToast(toastId, "Preparing download...", "", { busy: true, progress: 3 });
 
-    try {
-      if (!serverUp) await pingServer();
-      if (!serverUp) {
-        showToast(toastId, "Download server offline", 'Run "start-server.bat" then retry', { error: true, autoHide: 7000 });
-        notify('Download server offline — run "start-server.bat" in the extension folder', true);
-        return;
+    let lastErr = null;
+    let done = false;
+
+    for (let attempt = 0; attempt < 2 && !done; attempt++) {
+      try {
+        if (!serverUp) await refreshServerState();
+        if (!serverUp) throw new Error("SERVER_OFFLINE");
+        await ensureSetup();
+        if (serverTools && serverTools.ffmpeg === false) throw new Error("ffmpeg missing on server");
+
+        const meta = await getMetadata(uri);
+        if (!meta.name) throw new Error("Could not read track metadata");
+
+        showToast(toastId, meta.name, "Finding best YouTube match...", { busy: true, progress: 8 });
+        const match = await findBestMatch(meta);
+        const title = (meta.name || "").trim();
+        const artist = (meta.artists || []).join(", ");
+        const query = [artist, title].filter(Boolean).join(" ");
+
+        const jobId = await startJob({
+          videoId: (match && match.videoId) || "",
+          query: match ? "" : query,
+          id,
+          title,
+          artist,
+          album: meta.album || "",
+          cover: meta.cover || "",
+          quality: getQuality(),
+          force: force ? "1" : "",
+        });
+
+        const job = await pollJob(jobId, (j) => {
+          const p = Math.max(5, Math.min(99, j.progress || 5));
+          showToast(toastId, j.skipped ? "Already in Local Files" : title,
+            j.message || "Working...", { busy: j.status !== "done", progress: p });
+        });
+
+        downloadedSet.add(id);
+        refreshRowsForUri(uri);
+        showToast(toastId, title, job.skipped ? "Already downloaded" : "Saved to Spotify Local Files",
+          { done: true, progress: 100, autoHide: 4500 });
+        notify("Downloaded: " + title);
+        done = true;
+      } catch (e) {
+        lastErr = e;
+        if (attempt === 0 && isTransient(e)) {
+          showToast(toastId, "Retrying...", "Connection hiccup", { busy: true, progress: 4 });
+          await sleep(1600);
+          continue;
+        }
+        break;
       }
-      await ensureSetup();
-
-      if (serverTools && serverTools.ffmpeg === false) {
-        showToast(toastId, "ffmpeg missing on server",
-          'Install: winget install Gyan.FFmpeg', { error: true, autoHide: 9000 });
-        notify("Server is missing ffmpeg — cannot create MP3", true);
-        return;
-      }
-
-      const meta = await getMetadata(uri);
-      if (!meta.name) { showToast(toastId, "Could not read track", "", { error: true, autoHide: 6000 }); return; }
-
-      showToast(toastId, meta.name, "Finding best YouTube match…", { busy: true, progress: 8 });
-      const match = await findBestMatch(meta);
-      const title = (meta.name || "").trim();
-      const artist = (meta.artists || []).join(", ");
-      const query = [artist, title].filter(Boolean).join(" ");
-
-      const jobId = await startJob({
-        videoId: match && match.videoId || "",
-        query: match ? "" : query,
-        id,
-        title,
-        artist,
-        album: meta.album || "",
-        cover: meta.cover || "",
-        force: force ? "1" : "",
-      });
-
-      const job = await pollJob(jobId, (j) => {
-        const p = Math.max(5, Math.min(99, j.progress || 5));
-        showToast(toastId, j.skipped ? "Already in Local Files" : title, j.message || "Working…", { busy: j.status !== "done", progress: p });
-      });
-
-      downloadedSet.add(id);
-      refreshRowsForUri(uri);
-      showToast(toastId, title, job.skipped ? "Already downloaded" : "Saved to Spotify Local Files", { done: true, progress: 100, autoHide: 4000 });
-      notify("Downloaded: " + title);
-    } catch (e) {
-      const msg = String(e && e.message || e);
-      showToast(toastId, "Download failed", msg.slice(0, 80), { error: true, autoHide: 8000 });
-      notify("Download failed: " + msg.slice(0, 90), true);
-      console.error("[download-song] error", e);
-    } finally {
-      busyUris.delete(uri);
-      setRowState(uri);
     }
+
+    if (!done) {
+      const msg = friendlyError(lastErr);
+      showToast(toastId, "Download failed", msg, {
+        error: true, autoHide: 10000,
+        actionLabel: "Retry",
+        onAction: () => enqueue(uri, true),
+      });
+      notify("Download failed: " + msg, true);
+      console.error("[download-song] error", lastErr);
+    }
+
+    busyUris.delete(uri);
+    setRowState(uri);
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -638,7 +757,7 @@
   function createRowButton(uri) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "ds2-row-btn";
+    btn.className = "ds3-row-btn";
     btn.dataset.dsUri = uri;
     btn.title = "Download as MP3";
     btn.addEventListener("click", (e) => {
@@ -655,7 +774,7 @@
     if (busyUris.has(uri)) {
       btn.classList.add("is-busy");
       btn.innerHTML = ICON_SPIN;
-      btn.title = "Downloading…";
+      btn.title = "Downloading...";
     } else if (downloadedSet.has(id)) {
       btn.classList.add("is-done");
       btn.innerHTML = ICON_CHECK;
@@ -667,17 +786,17 @@
   }
 
   function setRowState(uri) {
-    document.querySelectorAll(`.ds2-row-btn[data-ds-uri="${CSS.escape(uri)}"]`)
+    document.querySelectorAll(`.ds3-row-btn[data-ds-uri="${CSS.escape(uri)}"]`)
       .forEach(btn => applyButtonVisual(btn, uri));
   }
   function refreshRowsForUri(uri) { setRowState(uri); }
   function refreshAllRowButtons() {
-    document.querySelectorAll(".ds2-row-btn").forEach(btn => applyButtonVisual(btn, btn.dataset.dsUri));
+    document.querySelectorAll(".ds3-row-btn").forEach(btn => applyButtonVisual(btn, btn.dataset.dsUri));
   }
 
   function decorateRow(row) {
     if (!row || !row.closest("main")) return;
-    if (row.querySelector(".ds2-row-btn")) return;
+    if (row.querySelector(".ds3-row-btn")) return;
     const cls = row.className || "";
     if (typeof cls === "string" && (cls.includes("trackListHeaderRow") || cls.includes("HeaderRow"))) return;
 
@@ -705,7 +824,6 @@
   function startRowObserver() {
     new MutationObserver(() => { scanRows(); })
       .observe(document.body, { childList: true, subtree: true });
-    // initial + settle scans (React often paints slightly later)
     [300, 900, 1800].forEach(t => setTimeout(scanRows, t));
   }
 
@@ -713,12 +831,16 @@
   // Player bar button
   // ───────────────────────────────────────────────────────────────────────────
   function updatePlayerDot() {
-    const btn = document.getElementById("ds2-player-btn");
-    if (btn) btn.classList.toggle("server-up", serverUp);
+    const btn = document.getElementById("ds3-player-btn");
+    if (!btn) return;
+    btn.classList.toggle("server-up", serverUp);
+    btn.title = serverUp
+      ? `Download current song as MP3 (server v${serverTools.version || "?"} on port ${serverPort})`
+      : "Download current song - server offline (run install.bat once)";
   }
 
   function addPlayerButton() {
-    if (document.getElementById("ds2-player-btn")) { updatePlayerDot(); return; }
+    if (document.getElementById("ds3-player-btn")) { updatePlayerDot(); return; }
     const controls =
       document.querySelector(".main-nowPlayingBar-right") ||
       document.querySelector("[data-testid='now-playing-bar'] [class*='extraControls']") ||
@@ -726,7 +848,7 @@
     if (!controls) { setTimeout(addPlayerButton, 1500); return; }
 
     const btn = document.createElement("button");
-    btn.id = "ds2-player-btn";
+    btn.id = "ds3-player-btn";
     btn.innerHTML = ICON_DL;
     btn.title = "Download current song as MP3";
     btn.addEventListener("click", () => {
@@ -746,33 +868,49 @@
   }
 
   function registerContextMenu() {
-    if (window.__ds2ContextMenu) return;
+    if (window.__ds3ContextMenu) return;
     try {
       new Spicetify.ContextMenu.Item(
         "Download Song",
-        (uris) => uris.slice(0, 20).forEach(u => enqueue(u)),
+        (uris) => uris.slice(0, MAX_SELECTION).forEach(u => enqueue(u)),
         onlyTracks,
         CTX_DL
       ).register();
 
       new Spicetify.ContextMenu.Item(
         "Download Song (re-download)",
-        (uris) => uris.slice(0, 20).forEach(u => enqueue(u, true)),
+        (uris) => uris.slice(0, MAX_SELECTION).forEach(u => enqueue(u, true)),
         onlyTracks,
         CTX_REDL
       ).register();
 
+      // Quality submenu (guarded - older Spicetify builds may not expose SubMenu).
+      if (Spicetify.ContextMenu.SubMenu) {
+        const items = Object.keys(QUALITY_LABELS).map(q =>
+          new Spicetify.ContextMenu.Item(
+            QUALITY_LABELS[q],
+            () => setQuality(q),
+            () => true,
+            CTX_QUALITY
+          )
+        );
+        new Spicetify.ContextMenu.SubMenu("Download quality", items, () => true).register();
+      }
+
       new Spicetify.ContextMenu.Item(
         "Open Downloads Folder",
         async () => {
-          try { await apiGet("/reveal", 3000); }
-          catch { notify("Download server offline", true); }
+          try {
+            if (!serverUp) await refreshServerState();
+            if (!serverUp) { notify("Server offline - run install.bat once", true); return; }
+            await apiGet("/reveal", 4000);
+          } catch { notify("Could not open the downloads folder", true); }
         },
         () => true,
         CTX_FOLDER
       ).register();
 
-      window.__ds2ContextMenu = true;
+      window.__ds3ContextMenu = true;
     } catch (e) {
       console.error("[download-song] context menu registration failed", e);
     }
@@ -788,33 +926,32 @@
     startRowObserver();
 
     new MutationObserver(() => {
-      if (!document.getElementById("ds2-player-btn")) addPlayerButton();
+      if (!document.getElementById("ds3-player-btn")) addPlayerButton();
     }).observe(document.body, { childList: true, subtree: false });
 
-    pingServer().then((up) => {
+    (async () => {
+      const up = await refreshServerState();
       if (up) {
         ensureSetup();
         loadHistory();
       } else if (!warnedServerDown) {
         warnedServerDown = true;
-        notify('Download Song: start "start-server.bat" to enable downloads');
+        notify('Download Song: run "install.bat" once to enable downloads');
       }
-    });
+    })();
 
-    // Keep the server-status dot honest: re-ping even while offline so it goes
-    // green as soon as the server starts, and pick up history at that moment.
+    // Recover automatically when the server starts late or restarts.
     setInterval(async () => {
       const wasUp = serverUp;
-      const up = await pingServer();
+      const up = await refreshServerState();
       if (up && !wasUp) {
         warnedServerDown = false;
         ensureSetup();
         loadHistory();
       }
-    }, 15000);
+    }, 20000);
 
-    // Periodic light refresh so "already downloaded" badges stay correct.
-    setInterval(() => { if (serverUp) loadHistory(); }, 60000);
+    setInterval(() => { if (serverUp) loadHistory(); }, 90000);
 
     window[GUARD] = true;
     console.log(`[download-song] v${VERSION} loaded`);

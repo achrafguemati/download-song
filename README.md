@@ -5,51 +5,44 @@ A Spicetify extension that downloads any Spotify track as a real MP3 straight in
 ## Features
 
 - **Search-result download buttons** — a download icon appears on every track row (search, playlists, albums, artist pages, Liked Songs) on hover.
-- **Context menu** — right-click any track (or select several) → **Download Song**, plus **Download Song (re-download)** and **Open Downloads Folder**.
+- **Context menu** — right-click any track (or select several) → **Download Song**, plus **re-download**, a **quality** submenu, and **Open Downloads Folder**.
 - **Player-bar button** — one-click download for the currently playing track, with a green/red server-status dot.
-- **Best-match engine** — the same scoring as your other two extensions: official/VEVO/Topic channel preference, duration similarity, view weighting, and penalty for covers, karaoke, live, and remixes.
-- **True MP3** — VBR ~240 kbps with ID3 title/artist/album tags and embedded cover art.
-- **Local Files** — auto-saves to `Music\Spotify Downloads` and registers the folder in Spotify Local Files.
-- **Live progress** — in-app toasts show resolve → download → convert → done.
-- **Duplicate detection** — already-downloaded tracks show a checkmark and are skipped.
-
-## Why this works
-
-Most "Spotify downloader" extensions fail because YouTube throttles direct downloads from many IPs (403 after ~1 MB) and public download mirrors are offline.
-
-This extension sidesteps that: it finds the best YouTube match, then hands the exact video ID to a tiny local server (`song-server.py`) that streams the audio through an Invidious instance's server-side proxy (so your IP is never throttled) and converts it to a tagged MP3 locally with ffmpeg. yt-dlp with an optional `cookies.txt` is kept as a second path.
+- **Best-match engine** — official/VEVO/Topic channel preference, duration similarity, view weighting, and penalties for covers, karaoke, live versions, and remixes.
+- **True MP3** — VBR ~245 kbps by default, or fixed 320/256/192/128 kbps, with ID3 tags and embedded cover art.
+- **Local Files** — saves to `Music\Spotify Downloads` and registers the folder automatically.
+- **Live progress** — in-app toasts show resolve → download → convert → done, with one-click **Retry** on failure.
+- **Duplicate detection** — downloaded tracks show a checkmark; the toast offers **Re-download**.
+- **Zero-touch server** — starts hidden at login, restarts itself if it stops, and is discovered automatically on ports 7879–7883.
 
 ## Installation via Spicetify Marketplace
 
 1. Open **Marketplace** in Spotify → **Extensions**.
-2. Click the **⋮ → Install from repository** and paste:
+2. Click **⋮ → Install from repository** and paste:
    ```
    https://github.com/achrafguemati/download-song
    ```
-3. Install **Download Song**, then follow step 2 below.
+3. Install **Download Song**.
+4. Run **`install.bat`** once (see below) — this is what starts the local helper.
 
 ## Installation (manual)
 
-Copy `download-song.js` into your Spicetify `Extensions` folder and enable it:
+1. Copy `download-song.js` into your Spicetify `Extensions` folder and enable it:
 
-```bat
-copy download-song.js "%localappdata%\spicetify\Extensions\"
-spicetify config extensions download-song.js
-spicetify apply
-```
-> Linux/macOS: `~/.config/spicetify/Extensions/`
+   ```bat
+   copy download-song.js "%localappdata%\spicetify\Extensions\"
+   spicetify config extensions download-song.js
+   spicetify apply
+   ```
+   > Linux/macOS: `~/.config/spicetify/Extensions/`
 
-### 2. Start the download server (required)
+2. Double-click **`install.bat`**. It:
+   - checks Python and installs **yt-dlp** if missing,
+   - installs **ffmpeg** via winget if it is missing,
+   - copies the server to `%LOCALAPPDATA%\DownloadSong`,
+   - enables a hidden auto-start watchdog at login,
+   - starts the server now and applies the Spicetify extension.
 
-Double-click **`start-server.bat`** and leave the window open while using Spotify.
-
-The launcher verifies Python 3.8+, installs yt-dlp if missing, and warns if ffmpeg is missing (required for MP3):
-
-```bat
-winget install Gyan.FFmpeg
-```
-
-Restart Spotify once after the first download so Local Files picks up the new folder.
+That's it — no window to keep open, no commands to run again.
 
 ## How it works
 
@@ -59,52 +52,69 @@ Spotify UI (row / context menu / player bar)
                       ▼
           download-song.js
           • best YouTube match
-          • POST videoId + metadata
-                      │ localhost:7879
+          • auto-detects the server port
+                      │ localhost:7879-7883
                       ▼
-          song-server.py
-          1. Invidious proxy stream        ──▶ YouTube (via Invidious IP)
-          2. ffmpeg → MP3 + ID3 tags + cover
-          3. write Music\Spotify Downloads
-          4. register Local Files folder
+          song-server.py  (hidden, auto-restart)
+          1. Invidious proxy stream (resumable)
+          2. Piped proxy stream
+          3. yt-dlp + cookies.txt
+          4. yt-dlp android_vr
+          5. ffmpeg → MP3 + ID3 tags + cover
+          6. register Local Files folder
 ```
+
+### Why the proxy
+
+YouTube throttles direct downloads from many residential IPs (HTTP 403 after ~1 MB). Invidious instances fetch from YouTube on *their* server and proxy the stream to us, with HTTP Range support, so downloads resume instead of restarting. Instance health is tracked and dead instances are skipped with exponential backoff.
 
 ## Server API
 
 | Endpoint | Description |
 |---|---|
-| `GET /ping` | Health + tooling status |
-| `GET /setup` | Create + register Local Files folder |
-| `GET /download?videoId=..&title=..&artist=..&album=..&cover=..&id=..&force=..` | Start an async download (`{jobId}`) |
-| `GET /job/<id>` | `{status, progress, message, file, error}` |
-| `GET /history` | Already-downloaded manifest |
+| `GET /ping` | Health, version, tools, active port, instance count |
+| `GET /setup` | Create + register the Local Files folder |
+| `GET /download?videoId=..&title=..&artist=..&album=..&cover=..&id=..&quality=..&force=..` | Start an async download (`{jobId}`) |
+| `GET /job/<id>` | `{status, progress, message, file, error, skipped}` |
+| `GET /history` | Downloaded manifest (only existing files) |
 | `GET /reveal` | Open the download folder |
+
+All endpoints are CORS-enabled and bind to `127.0.0.1` only.
 
 ## Configuration
 
 **Extension** (`download-song.js`, top):
 ```js
-const SERVER = "http://localhost:7879";
+const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
 const MAX_PARALLEL = 3;
 const PIPED_INSTANCES = ["https://api.piped.private.coffee", "https://pipedapi.ducks.party"];
 const INVIDIOUS_INSTANCES = ["https://yt.chocolatemoo53.com"];
 ```
 
-**Server** (`song-server.py`, top / env vars):
+**Server** (`song-server.py`, top / environment variables):
 ```python
-PORT        = int(os.environ.get("SONG_DL_PORT", "7879"))
+PORT_RANGE   = [7879, 7880, 7881, 7882, 7883]
 DOWNLOAD_DIR = os.environ.get("SONG_DL_DIR", "~/Music/Spotify Downloads")
 SPOTIFY_PREFS = os.environ.get("SONG_DL_PREFS", "%APPDATA%/Spotify/prefs")
 ```
+
+Download quality is stored per user and selectable from the right-click menu.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| **"Download server offline"** | Run `start-server.bat` and keep it open. |
-| **"ffmpeg missing"** | `winget install Gyan.FFmpeg`, then reopen the terminal. |
-| **Song saved but not in Spotify** | Restart Spotify once — Local Files reads the folder list on startup. |
-| **"All download methods failed"** | Add another Invidious instance to `INVIDIOUS_INSTANCES`, or export `cookies.txt` next to `song-server.py` to enable the yt-dlp path. |
+| **"Server offline"** | Run `install.bat` once. Check `%LOCALAPPDATA%\DownloadSong\server.log`. |
+| **"ffmpeg missing"** | `winget install Gyan.FFmpeg`, then restart the PC or run `install.bat` again. |
+| **Song saved but not in Spotify** | Restart Spotify once — Local Files reads the folder list at startup. |
+| **"All sources failed"** | Wait a minute and press **Retry**; dead Invidious instances are skipped automatically. |
 | **Buttons missing on rows** | Scroll the list or press `Ctrl+R`; buttons appear on hover. |
+| **Ports busy** | The server tries 7879–7883 automatically; the extension scans the same range. |
+
+Logs: `%LOCALAPPDATA%\DownloadSong\server.log` (rotated at 1 MB).
+
+## Uninstall
+
+Run `%LOCALAPPDATA%\DownloadSong\uninstall.bat` (or `uninstall.bat` from this repo). It stops the server and watchdog, removes the login entry, removes the extension, and keeps your downloaded MP3s.
 
 Personal use only. Respect Spotify's Terms of Service and your local copyright law.
