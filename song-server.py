@@ -68,11 +68,11 @@ if sys.stdout is None or sys.stderr is None:
 # Configuration
 # -----------------------------------------------------------------------------
 APP_ID = "download-song"
-VERSION = "2.1.0"
+VERSION = "2.3.0"
 PORT_RANGE = [7879, 7880, 7881, 7882, 7883]
 
 HOME = os.path.expanduser("~")
-DOWNLOAD_DIR = os.environ.get(
+DEFAULT_DOWNLOAD_DIR = os.environ.get(
     "SONG_DL_DIR",
     os.path.join(HOME, "Music", "Spotify Downloads"),
 )
@@ -81,9 +81,23 @@ SPOTIFY_PREFS = os.environ.get(
     os.path.join(os.getenv("APPDATA", ""), "Spotify", "prefs"),
 )
 HERE = os.path.dirname(os.path.abspath(__file__))
-MANIFEST_PATH = os.path.join(DOWNLOAD_DIR, ".download-manifest.json")
+CONFIG_PATH = os.path.join(HERE, "config.json")
 COOKIES_PATH = os.path.join(HERE, "cookies.txt")
 LOG_PATH = os.path.join(HERE, "server.log")
+
+FILENAME_FORMATS = {"artist-title", "title-artist", "title", "index-artist-title"}
+CONFIG_DEFAULTS = {
+    "saveDir": DEFAULT_DOWNLOAD_DIR,
+    "quality": "v0",
+    "filenameFormat": "artist-title",
+    "playlistSubfolders": True,
+    "embedCover": True,
+    "embedTags": True,
+    "registerLocalFiles": True,
+    "skipExisting": True,
+    "concurrency": 2,
+}
+CONFIG_LOCK = threading.Lock()
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
@@ -274,14 +288,79 @@ def register_local_folder(folder):
 
 
 # -----------------------------------------------------------------------------
-# Manifest
+# Config & Manifest
 # -----------------------------------------------------------------------------
 MANIFEST_LOCK = threading.Lock()
 
 
-def load_manifest():
+def _sanitize_config(raw):
+    cfg = dict(CONFIG_DEFAULTS)
+    if not isinstance(raw, dict):
+        return cfg
+    save_dir = str(raw.get("saveDir") or "").strip()
+    if save_dir:
+        cfg["saveDir"] = os.path.expanduser(save_dir)
+    q = str(raw.get("quality") or "").strip()
+    if q in QUALITY_CHOICES:
+        cfg["quality"] = q
+    fmt = str(raw.get("filenameFormat") or "").strip()
+    if fmt in FILENAME_FORMATS:
+        cfg["filenameFormat"] = fmt
+    for bkey in ("playlistSubfolders", "embedCover", "embedTags", "registerLocalFiles", "skipExisting"):
+        if bkey in raw:
+            cfg[bkey] = bool(raw[bkey])
     try:
-        with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
+        conc = int(raw.get("concurrency", cfg["concurrency"]))
+        cfg["concurrency"] = max(1, min(3, conc))
+    except Exception:
+        pass
+    return cfg
+
+
+def load_config():
+    with CONFIG_LOCK:
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                return _sanitize_config(json.load(f))
+        except Exception:
+            return dict(CONFIG_DEFAULTS)
+
+
+def save_config(updates):
+    with CONFIG_LOCK:
+        cur = dict(CONFIG_DEFAULTS)
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    cur.update(loaded)
+        except Exception:
+            pass
+        if isinstance(updates, dict):
+            cur.update(updates)
+        cfg = _sanitize_config(cur)
+        tmp = CONFIG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, CONFIG_PATH)
+        return cfg
+
+
+def get_download_dir():
+    env_dir = os.environ.get("SONG_DL_DIR")
+    if env_dir and env_dir.strip():
+        return os.path.expanduser(env_dir.strip())
+    return load_config().get("saveDir") or DEFAULT_DOWNLOAD_DIR
+
+
+def get_manifest_path():
+    return os.path.join(get_download_dir(), ".download-manifest.json")
+
+
+def load_manifest():
+    mpath = get_manifest_path()
+    try:
+        with open(mpath, "r", encoding="utf-8") as f:
             data = json.load(f)
             if not isinstance(data, dict):
                 return {"items": {}}
@@ -292,14 +371,39 @@ def load_manifest():
 
 
 def save_manifest(m):
+    mpath = get_manifest_path()
+    d = os.path.dirname(mpath)
     try:
-        os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-        tmp = MANIFEST_PATH + ".tmp"
+        os.makedirs(d, exist_ok=True)
+        tmp = mpath + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(m, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, MANIFEST_PATH)
+        os.replace(tmp, mpath)
     except Exception as e:
         log("[manifest] save failed: %s" % e)
+
+
+def pick_folder_dialog(initial_dir):
+    if sys.platform.startswith("win"):
+        init = (initial_dir or DEFAULT_DOWNLOAD_DIR).replace("'", "''")
+        ps = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$d.Description = 'Choose Spotify Downloads folder'; "
+            "$d.ShowNewFolderButton = $true; "
+            f"if (Test-Path '{init}') {{ $d.SelectedPath = '{init}' }}; "
+            "$top = New-Object System.Windows.Forms.Form; $top.TopMost = $true; "
+            "$res = $d.ShowDialog($top); "
+            "$top.Dispose(); "
+            "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
+        )
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", ps],
+            capture_output=True, text=True, timeout=120,
+        )
+        chosen = (r.stdout or "").strip()
+        return chosen if chosen else None
+    return None
 
 
 # -----------------------------------------------------------------------------
@@ -646,7 +750,7 @@ def ytdlp_fetch_audio_vr(video_id, dest_dir):
 # -----------------------------------------------------------------------------
 # Conversion
 # -----------------------------------------------------------------------------
-def convert_to_mp3(src, dest_mp3, meta, cover_bytes=None, quality="v0"):
+def convert_to_mp3(src, dest_mp3, meta, cover_bytes=None, quality="v0", embed_tags=True):
     if not FFMPEG:
         raise RuntimeError("ffmpeg not found. Install ffmpeg and add it to PATH.")
 
@@ -673,14 +777,15 @@ def convert_to_mp3(src, dest_mp3, meta, cover_bytes=None, quality="v0"):
     else:
         cmd += ["-q:a", "0"]
 
-    if meta.get("title"):
-        cmd += ["-metadata", "title=%s" % meta["title"]]
-    if meta.get("artist"):
-        cmd += ["-metadata", "artist=%s" % meta["artist"]]
-    if meta.get("album"):
-        cmd += ["-metadata", "album=%s" % meta["album"]]
-    if meta.get("spotify_id"):
-        cmd += ["-metadata", "comment=https://open.spotify.com/track/%s" % meta["spotify_id"]]
+    if embed_tags:
+        if meta.get("title"):
+            cmd += ["-metadata", "title=%s" % meta["title"]]
+        if meta.get("artist"):
+            cmd += ["-metadata", "artist=%s" % meta["artist"]]
+        if meta.get("album"):
+            cmd += ["-metadata", "album=%s" % meta["album"]]
+        if meta.get("spotify_id"):
+            cmd += ["-metadata", "comment=https://open.spotify.com/track/%s" % meta["spotify_id"]]
     cmd += [dest_mp3]
 
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
@@ -898,7 +1003,24 @@ def run_job(job_id, params):
         JOB_SEM.release()
 
 
+def build_filename(title, artist, fmt="artist-title", index=None):
+    t = title or "Unknown Track"
+    a = artist or ""
+    if fmt == "title-artist":
+        stem = "%s - %s" % (t, a) if a else t
+    elif fmt == "title":
+        stem = t
+    elif fmt == "index-artist-title" and index:
+        prefix = "%02d" % index if isinstance(index, int) else str(index).zfill(2)
+        body = "%s - %s" % (a, t) if a else t
+        stem = "%s - %s" % (prefix, body)
+    else:
+        stem = "%s - %s" % (a, t) if a else t
+    return safe_filename(stem)
+
+
 def _run_job_inner(job_id, params):
+    cfg = load_config()
     video_id = params.get("videoId") or ""
     spotify_id = params.get("id") or ""
     query = params.get("query") or ""
@@ -906,24 +1028,57 @@ def _run_job_inner(job_id, params):
     artist = params.get("artist") or ""
     album = params.get("album") or ""
     cover_url = params.get("cover") or ""
+    subfolder = params.get("subfolder") or ""
+    index_raw = params.get("index") or ""
     force = params.get("force") in ("1", "true", "True")
-    quality = params.get("quality") or "v0"
+    quality = params.get("quality") or cfg.get("quality") or "v0"
     if quality not in QUALITY_CHOICES:
         quality = "v0"
+    fmt = params.get("filenameFormat") or cfg.get("filenameFormat") or "artist-title"
+    if fmt not in FILENAME_FORMATS:
+        fmt = "artist-title"
+
+    embed_cover = cfg.get("embedCover", True)
+    if "embedCover" in params:
+        embed_cover = params.get("embedCover") not in ("0", "false", "False")
+    embed_tags = cfg.get("embedTags", True)
+    if "embedTags" in params:
+        embed_tags = params.get("embedTags") not in ("0", "false", "False")
+    skip_existing = cfg.get("skipExisting", True)
+    if "skipExisting" in params:
+        skip_existing = params.get("skipExisting") not in ("0", "false", "False")
+
+    index_num = None
+    if index_raw:
+        try:
+            index_num = int(index_raw)
+        except Exception:
+            index_num = None
+
+    base_dir = get_download_dir()
+    sub_safe = safe_filename(subfolder) if subfolder else ""
+    target_dir = os.path.join(base_dir, sub_safe) if sub_safe else base_dir
+    os.makedirs(target_dir, exist_ok=True)
+    if cfg.get("registerLocalFiles", True):
+        register_local_folder(target_dir)
 
     meta = {"title": title, "artist": artist, "album": album, "spotify_id": spotify_id}
-    base_name = safe_filename("%s - %s" % (artist, title) if artist else title)
-    base_path = os.path.join(DOWNLOAD_DIR, base_name + ".mp3")
+    base_name = build_filename(title, artist, fmt=fmt, index=index_num)
+    base_path = os.path.join(target_dir, base_name + ".mp3")
 
-    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-
-    # Skip when the manifest already points at a real file.
+    # Skip when already present in the exact target folder (or manifest when no subfolder).
     manifest = load_manifest()
     entry = (manifest.get("items") or {}).get(spotify_id) if spotify_id else None
-    if entry and entry.get("file") and os.path.exists(entry["file"]) and not force:
-        set_job(job_id, status="done", progress=100,
-                message="Already downloaded", file=entry["file"], skipped=True)
-        return
+    existing_in_target = os.path.exists(base_path) and os.path.getsize(base_path) > 1024
+    if not force and skip_existing:
+        if sub_safe and existing_in_target:
+            set_job(job_id, status="done", progress=100,
+                    message="Already downloaded", file=base_path, folder=target_dir, skipped=True)
+            return
+        if not sub_safe and entry and entry.get("file") and os.path.exists(entry["file"]):
+            set_job(job_id, status="done", progress=100,
+                    message="Already downloaded", file=entry["file"], folder=os.path.dirname(entry["file"]), skipped=True)
+            return
 
     if not video_id:
         if query:
@@ -932,14 +1087,16 @@ def _run_job_inner(job_id, params):
         if not video_id:
             raise RuntimeError("No videoId supplied and search failed")
 
-    # Reuse the existing file on a forced re-download, otherwise avoid collisions.
-    if entry and entry.get("file") and os.path.exists(entry["file"]):
+    # Reuse the existing target file on forced re-download, otherwise avoid collisions.
+    if sub_safe and existing_in_target and force:
+        dest_mp3 = base_path
+    elif not sub_safe and entry and entry.get("file") and os.path.exists(entry["file"]) and force:
         dest_mp3 = entry["file"]
     else:
         dest_mp3 = unique_dest(base_path)
 
     cover_bytes = None
-    if cover_url:
+    if embed_cover and cover_url:
         try:
             cover_bytes = http_get_bytes(cover_url, timeout=12, limit=3_000_000)
         except Exception:
@@ -959,24 +1116,25 @@ def _run_job_inner(job_id, params):
             raise RuntimeError("All download methods failed (%s)" % detail)
 
         set_job(job_id, status="converting", progress=85, message="Converting to MP3...")
-        convert_to_mp3(raw_path, dest_mp3, meta, cover_bytes, quality)
+        convert_to_mp3(raw_path, dest_mp3, meta, cover_bytes, quality, embed_tags=embed_tags)
 
-        manifest = load_manifest()
-        manifest.setdefault("items", {})[spotify_id or video_id] = {
-            "spotify_id": spotify_id,
-            "video_id": video_id,
-            "title": title,
-            "artist": artist,
-            "album": album,
-            "file": dest_mp3,
-            "at": int(time.time()),
-        }
         with MANIFEST_LOCK:
+            manifest = load_manifest()
+            manifest.setdefault("items", {})[spotify_id or video_id] = {
+                "spotify_id": spotify_id,
+                "video_id": video_id,
+                "title": title,
+                "artist": artist,
+                "album": album,
+                "subfolder": sub_safe,
+                "file": dest_mp3,
+                "at": int(time.time()),
+            }
             save_manifest(manifest)
 
         set_job(job_id, status="done", progress=100,
-                message="Downloaded", file=dest_mp3)
-        log("[job %s] done -> %s" % (job_id, os.path.basename(dest_mp3)))
+                message="Downloaded", file=dest_mp3, folder=target_dir)
+        log("[job %s] done -> %s" % (job_id, dest_mp3))
     finally:
         # Remove temp artifacts (yt-dlp temp dirs included).
         try:
@@ -1047,43 +1205,106 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def do_POST(self):
+        try:
+            self._route_post()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            log("[http POST] %s -> %s" % (self.path, e))
+            try:
+                self.send_json(500, {"error": str(e)})
+            except Exception:
+                pass
+
+    def _route_post(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(min(length, 65536)) if length > 0 else b"{}"
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}")
+        except Exception:
+            payload = {}
+
+        if path == "/config":
+            cfg = save_config(payload)
+            os.makedirs(cfg["saveDir"], exist_ok=True)
+            if cfg.get("registerLocalFiles", True):
+                register_local_folder(cfg["saveDir"])
+            self.send_json(200, {"ok": True, "config": cfg, "defaultSaveDir": DEFAULT_DOWNLOAD_DIR})
+            return
+
+        if path == "/clear-history":
+            with MANIFEST_LOCK:
+                save_manifest({"items": {}})
+            self.send_json(200, {"ok": True})
+            return
+
+        self.send_json(404, {"error": "not found"})
+
     def _route(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         params = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        dl_dir = get_download_dir()
 
         if path == "/ping":
             with STATE_LOCK:
                 instances = list(INVIDIOUS)
             alive = [i for i in instances if instance_rank(i) > -1000]
+            cfg = load_config()
             self.send_json(200, {
                 "ok": True,
                 "app": APP_ID,
                 "version": VERSION,
                 "port": self.server.server_address[1],
-                "saveDir": DOWNLOAD_DIR,
+                "saveDir": dl_dir,
+                "defaultSaveDir": DEFAULT_DOWNLOAD_DIR,
                 "ffmpeg": bool(FFMPEG),
                 "ytdlp": YTDLP,
                 "cookies": os.path.exists(COOKIES_PATH),
                 "uptime": int(time.time() - STARTED_AT),
                 "instances": len(alive),
-                "qualityDefault": "v0",
+                "qualityDefault": cfg.get("quality", "v0"),
+                "config": cfg,
             })
             return
 
+        if path == "/config":
+            cfg = load_config()
+            self.send_json(200, {"ok": True, "config": cfg, "defaultSaveDir": DEFAULT_DOWNLOAD_DIR})
+            return
+
+        if path == "/choose-folder":
+            try:
+                picked = pick_folder_dialog(dl_dir)
+                if picked:
+                    cfg = save_config({"saveDir": picked})
+                    os.makedirs(cfg["saveDir"], exist_ok=True)
+                    if cfg.get("registerLocalFiles", True):
+                        register_local_folder(cfg["saveDir"])
+                    self.send_json(200, {"ok": True, "cancelled": False, "path": cfg["saveDir"], "config": cfg})
+                else:
+                    self.send_json(200, {"ok": True, "cancelled": True, "path": dl_dir})
+            except Exception as e:
+                self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
         if path == "/setup":
-            os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-            ok, added = register_local_folder(DOWNLOAD_DIR)
+            os.makedirs(dl_dir, exist_ok=True)
+            cfg = load_config()
+            ok, added = (register_local_folder(dl_dir) if cfg.get("registerLocalFiles", True) else (True, False))
             self.send_json(200, {"ok": ok, "registered": ok, "added": added,
-                                 "saveDir": DOWNLOAD_DIR})
+                                 "saveDir": dl_dir})
             return
 
         if path == "/download":
-            os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+            os.makedirs(dl_dir, exist_ok=True)
             prune_jobs()
             job_id = uuid.uuid4().hex[:12]
             set_job(job_id, status="queued", progress=0, message="Queued",
-                    file="", error="", skipped=False)
+                    file="", folder="", error="", skipped=False)
             threading.Thread(target=run_job, args=(job_id, params), daemon=True).start()
             self.send_json(200, {"jobId": job_id})
             return
@@ -1108,22 +1329,58 @@ class Handler(BaseHTTPRequestHandler):
                     "video_id": v.get("video_id"),
                     "title": v.get("title"),
                     "artist": v.get("artist"),
+                    "subfolder": v.get("subfolder") or "",
                     "file": file_path,
                     "exists": bool(file_path and os.path.exists(file_path)),
                 })
             self.send_json(200, {"items": items})
             return
 
+        if path == "/open-file":
+            file_path = params.get("file") or ""
+            if not file_path or not os.path.isfile(file_path):
+                self.send_json(404, {"error": "file not found"})
+                return
+            real_file = os.path.realpath(file_path)
+            if not real_file.lower().endswith(".mp3"):
+                self.send_json(403, {"error": "invalid file type"})
+                return
+            try:
+                if sys.platform.startswith("win"):
+                    os.startfile(real_file)  # noqa
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", real_file])
+                else:
+                    subprocess.Popen(["xdg-open", real_file])
+                self.send_json(200, {"ok": True, "file": real_file})
+            except Exception as e:
+                self.send_json(500, {"error": str(e)})
+            return
+
         if path == "/reveal":
             try:
-                os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+                req_file = params.get("file") or ""
+                req_dir = params.get("dir") or ""
+                if req_file and os.path.isfile(req_file):
+                    real_file = os.path.realpath(req_file)
+                    if sys.platform.startswith("win"):
+                        subprocess.Popen(["explorer.exe", "/select," + real_file])
+                    elif sys.platform == "darwin":
+                        subprocess.Popen(["open", "-R", real_file])
+                    else:
+                        subprocess.Popen(["xdg-open", os.path.dirname(real_file)])
+                    self.send_json(200, {"ok": True, "file": real_file, "saveDir": os.path.dirname(real_file)})
+                    return
+
+                target_dir = req_dir if (req_dir and os.path.isdir(req_dir)) else dl_dir
+                os.makedirs(target_dir, exist_ok=True)
                 if sys.platform.startswith("win"):
-                    os.startfile(DOWNLOAD_DIR)  # noqa
+                    os.startfile(target_dir)  # noqa
                 elif sys.platform == "darwin":
-                    subprocess.Popen(["open", DOWNLOAD_DIR])
+                    subprocess.Popen(["open", target_dir])
                 else:
-                    subprocess.Popen(["xdg-open", DOWNLOAD_DIR])
-                self.send_json(200, {"ok": True, "saveDir": DOWNLOAD_DIR})
+                    subprocess.Popen(["xdg-open", target_dir])
+                self.send_json(200, {"ok": True, "saveDir": target_dir})
             except Exception as e:
                 self.send_json(500, {"error": str(e)})
             return
@@ -1182,7 +1439,7 @@ def bind_server():
 
 
 def main():
-    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+    os.makedirs(get_download_dir(), exist_ok=True)
 
     existing = already_running()
     if existing:
@@ -1194,13 +1451,15 @@ def main():
         log("Could not bind any port in %s - is another app using them?" % PORT_RANGE)
         return 1
 
-    register_local_folder(DOWNLOAD_DIR)
+    cfg = load_config()
+    if cfg.get("registerLocalFiles", True):
+        register_local_folder(get_download_dir())
     start_instance_refresh()
 
     print("=" * 62)
     print("  Download Song server  v%s" % VERSION)
     print("  URL         : http://localhost:%d" % port)
-    print("  Save folder : %s" % DOWNLOAD_DIR)
+    print("  Save folder : %s" % get_download_dir())
     print("  ffmpeg      : %s" % ("OK" if FFMPEG else "MISSING (required for MP3)"))
     print("  yt-dlp      : %s" % ("OK" if YTDLP else "missing (fallback only)"))
     print("  cookies.txt : %s" % ("found" if os.path.exists(COOKIES_PATH) else "not used"))

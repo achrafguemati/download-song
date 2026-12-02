@@ -1,11 +1,11 @@
 [
   {
     "name": "Download Song",
-    "description": "Download any Spotify song as a real MP3 - buttons on search results, right-click menu, and player bar. Finds the best YouTube match, streams via Invidious, converts with ffmpeg into Spotify Local Files. No API keys.",
+    "description": "Download any Spotify track, playlist, or album as a real tagged MP3 into Local Files. Clean single context menu, playlist folders, Open Song / Open Folder popups, and Profile Download Settings.",
     "preview": "preview.png",
     "main": "download-song.js",
     "readme": "README.md",
-    "branch": "v2.2.0",
+    "branch": "v2.3.0",
     "authors": [
       {
         "name": "achrafguemati",

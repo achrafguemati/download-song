@@ -5,12 +5,9 @@ A Spicetify extension that downloads any Spotify track as a real MP3 straight in
 ## Features
 
 - **Search-result download buttons** — a download icon appears on every track row (search, playlists, albums, artist pages, Liked Songs) on hover.
-- **Context menu** — right-click any track (or select several) → **Download Song**, plus **re-download**, a **quality** submenu, and **Open Downloads Folder**.
-- **Player-bar button** — one-click download for the currently playing track, with a green/red server-status dot.
-- **Best-match engine** — official/VEVO/Topic channel preference, duration similarity, view weighting, and penalties for covers, karaoke, live versions, and remixes.
-- **True MP3** — VBR ~245 kbps by default, or fixed 320/256/192/128 kbps, with ID3 tags and embedded cover art.
-- **Local Files** — saves to `Music\Spotify Downloads` and registers the folder automatically.
-- **Live progress** — in-app toasts show resolve → download → convert → done, with one-click **Retry** on failure.
+- **Clean context menu** — right-click any track (or selection) → **Download Song**, or right-click any playlist/album → **Download Playlist** / **Download Album** (saved into `Downloads/<Playlist Name>/`).
+- **Profile Download Settings** — open your top-right Spotify profile menu → **Download Settings** to customize folder path (native Browse picker), quality, filename format, playlist subfolders, metadata tags, and concurrency.
+- **Interactive progress popups** — track popups show album artwork, live progress, and **Open Song** / **Open Folder** / **Re-download** buttons; playlist downloads show a unified batch card with **Open Folder** and **Cancel**.
 - **Duplicate detection** — downloaded tracks show a checkmark; the toast offers **Re-download**.
 - **Zero-touch server** — starts hidden at login, restarts itself if it stops, and is discovered automatically on ports 7879–7883.
 

@@ -1,10 +1,9 @@
 // NAME: Download Song
 // AUTHOR: achrafguemati
-// VERSION: 2.2.0
-// DESCRIPTION: Download any Spotify track as a real MP3 into Local Files. Buttons on
-// search-result rows, a right-click context menu, and a player-bar button. Finds the
-// best YouTube match, then hands the videoId to a local helper that streams through
-// Invidious and converts with ffmpeg. Zero API keys, automatic server discovery.
+// VERSION: 2.3.0
+// DESCRIPTION: Download Spotify tracks, playlists, and albums as tagged MP3s into
+// Local Files. Clean single context-menu action, playlist subfolder support, interactive
+// popups with Open Song / Open Folder actions, and Download Settings in the Profile menu.
 
 (function DownloadSong() {
   "use strict";
@@ -20,29 +19,48 @@
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Config
+  // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.2.0";
+  const VERSION = "2.3.0";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
-  const MAX_PARALLEL = 3;
-  const POLL_MS = 700;
+  const POLL_MS = 650;
   const JOB_TIMEOUT_MS = 8 * 60 * 1000;
   const MAX_SELECTION = 50;
 
-  const QUALITY_KEY = "download-song:quality";
+  const SETTINGS_KEY = "download-song:settings:v1";
+  const LEGACY_QUALITY_KEY = "download-song:quality";
   const QUALITY_LABELS = {
     v0: "Best (V0 ~245 kbps)",
-    "320": "320 kbps",
-    "256": "256 kbps",
-    "192": "192 kbps",
-    "128": "128 kbps",
+    "320": "320 kbps MP3",
+    "256": "256 kbps MP3",
+    "192": "192 kbps MP3",
+    "128": "128 kbps MP3",
+  };
+  const FORMAT_LABELS = {
+    "artist-title": "Artist - Title.mp3",
+    "title-artist": "Title - Artist.mp3",
+    title: "Title.mp3",
+    "index-artist-title": "01 - Artist - Title.mp3",
+  };
+  const DEFAULT_SETTINGS = {
+    saveDir: "",
+    quality: "v0",
+    filenameFormat: "artist-title",
+    playlistSubfolders: true,
+    embedCover: true,
+    embedTags: true,
+    registerLocalFiles: true,
+    skipExisting: true,
+    concurrency: 2,
   };
 
   const TRACK_URI_RE = /^spotify:track:([A-Za-z0-9]{22})$/;
+  const PLAYLIST_URI_RE = /^spotify:(?:user:[^:]+:)?playlist:([A-Za-z0-9]{22})$/;
+  const ALBUM_URI_RE = /^spotify:album:([A-Za-z0-9]{22})$/;
   const TRACK_DEFS = ["getTrack", "queryTrack", "fetchTrack", "track"];
 
-  // Search backends (search only — streaming happens on the server).
+  // Search backends (search only — streaming happens on the local server).
   const PIPED_INSTANCES = [
     "https://api.piped.private.coffee",
     "https://pipedapi.ducks.party",
@@ -69,10 +87,12 @@
   // ───────────────────────────────────────────────────────────────────────────
   const metadataCache = new Map();
   const ytMatchCache = new Map();
-  const downloadedSet = new Set();   // spotify track ids present in Local Files
+  const downloadedFiles = new Map(); // spotify track id -> local mp3 path
   const busyUris = new Set();        // uris currently downloading
-  const queue = [];                  // pending uris
+  const queue = [];                  // pending single/batch track jobs
+  const activeBatches = new Map();   // batchId -> { cancelled, total, done, skipped, failed, ... }
 
+  let settings = loadLocalSettings();
   let running = 0;
   let serverBase = null;
   let serverPort = null;
@@ -81,6 +101,71 @@
   let setupDone = false;
   let setupNotified = false;
   let warnedServerDown = false;
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Settings Persistence
+  // ───────────────────────────────────────────────────────────────────────────
+  function sanitizeSettings(raw) {
+    const out = { ...DEFAULT_SETTINGS };
+    if (!raw || typeof raw !== "object") return out;
+    if (typeof raw.saveDir === "string") out.saveDir = raw.saveDir.trim();
+    if (QUALITY_LABELS[raw.quality]) out.quality = raw.quality;
+    if (FORMAT_LABELS[raw.filenameFormat]) out.filenameFormat = raw.filenameFormat;
+    for (const k of ["playlistSubfolders", "embedCover", "embedTags", "registerLocalFiles", "skipExisting"]) {
+      if (typeof raw[k] === "boolean") out[k] = raw[k];
+    }
+    const c = Number(raw.concurrency);
+    if (c >= 1 && c <= 3) out.concurrency = Math.round(c);
+    return out;
+  }
+
+  function loadLocalSettings() {
+    try {
+      const raw = Spicetify.LocalStorage && Spicetify.LocalStorage.get(SETTINGS_KEY);
+      if (raw) return sanitizeSettings(JSON.parse(raw));
+      const oldQ = Spicetify.LocalStorage && Spicetify.LocalStorage.get(LEGACY_QUALITY_KEY);
+      if (QUALITY_LABELS[oldQ]) return { ...DEFAULT_SETTINGS, quality: oldQ };
+    } catch {}
+    return { ...DEFAULT_SETTINGS };
+  }
+
+  function saveLocalSettings(next) {
+    settings = sanitizeSettings(next);
+    try {
+      if (Spicetify.LocalStorage) {
+        Spicetify.LocalStorage.set(SETTINGS_KEY, JSON.stringify(settings));
+      }
+    } catch {}
+    return settings;
+  }
+
+  async function syncSettingsWithServer() {
+    if (!serverUp) return;
+    try {
+      const res = await apiGet("/config", 4000);
+      if (res && res.config) {
+        const merged = { ...res.config, ...settings };
+        // Keep server's saveDir as authoritative path display
+        merged.saveDir = res.config.saveDir || settings.saveDir || "";
+        saveLocalSettings(merged);
+      }
+    } catch {}
+  }
+
+  async function pushSettingsToServer(next) {
+    const saved = saveLocalSettings(next);
+    if (!serverUp) return { ok: false, offline: true, config: saved };
+    try {
+      const res = await apiPost("/config", saved, 6000);
+      if (res && res.config) {
+        saveLocalSettings(res.config);
+      }
+      await loadHistory();
+      return { ok: true, config: settings };
+    } catch (e) {
+      return { ok: false, error: friendlyError(e), config: saved };
+    }
+  }
 
   // ───────────────────────────────────────────────────────────────────────────
   // Utilities
@@ -95,9 +180,18 @@
     const m = TRACK_URI_RE.exec(uri || "");
     return m ? m[1] : null;
   }
-  function isTrackUri(uri) {
-    return typeof uri === "string" && TRACK_URI_RE.test(uri);
+  function isTrackUri(uri) { return typeof uri === "string" && TRACK_URI_RE.test(uri); }
+  function isPlaylistUri(uri) { return typeof uri === "string" && PLAYLIST_URI_RE.test(uri); }
+  function isAlbumUri(uri) { return typeof uri === "string" && ALBUM_URI_RE.test(uri); }
+
+  function escapeHtml(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
   }
+
   function normalizeText(str) {
     return String(str || "")
       .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
@@ -122,19 +216,6 @@
     return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
   }
 
-  function getQuality() {
-    try {
-      const q = Spicetify.LocalStorage && Spicetify.LocalStorage.get(QUALITY_KEY);
-      return QUALITY_LABELS[q] ? q : "v0";
-    } catch { return "v0"; }
-  }
-  function setQuality(q) {
-    try {
-      if (Spicetify.LocalStorage) Spicetify.LocalStorage.set(QUALITY_KEY, q);
-    } catch {}
-    notify("Download quality: " + (QUALITY_LABELS[q] || q));
-  }
-
   // ───────────────────────────────────────────────────────────────────────────
   // Styles
   // ───────────────────────────────────────────────────────────────────────────
@@ -157,7 +238,8 @@
       .ds3-row-btn:active { transform: scale(.95); }
       .ds3-row-btn.is-busy { color: var(--spice-button, #1ed760); pointer-events: none; }
       .ds3-row-btn.is-busy svg { animation: ds3-spin 1s linear infinite; }
-      .ds3-row-btn.is-done { color: #1ed760; cursor: default; }
+      .ds3-row-btn.is-done { color: #1ed760; }
+      .ds3-row-btn.is-done:hover { color: #1ed760; background: rgba(30,215,96,.16); }
       @keyframes ds3-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
       #ds3-player-btn {
@@ -177,35 +259,165 @@
       }
       #ds3-player-btn.server-up::after { background: #1ed760; }
 
+      .ds3-collection-btn {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 32px; height: 32px; border-radius: 50%;
+        border: 1px solid rgba(255,255,255,.18); background: transparent;
+        color: var(--spice-subtext, #b3b3b3); cursor: pointer; padding: 0;
+        transition: color .15s, border-color .15s, transform .1s, background .15s;
+      }
+      .ds3-collection-btn:hover {
+        color: #fff; border-color: #1ed760; background: rgba(30,215,96,.14); transform: scale(1.06);
+      }
+      .ds3-collection-btn:active { transform: scale(.95); }
+
+      /* Popups / Toasts */
       #ds3-toasts {
-        position: fixed; right: 20px; bottom: 100px; z-index: 99999;
+        position: fixed; right: 20px; bottom: 96px; z-index: 99999;
         display: flex; flex-direction: column; gap: 10px; pointer-events: none;
-        max-width: 360px;
+        max-width: 380px;
       }
       .ds3-toast {
-        pointer-events: auto; background: #1f1f1f; color: #fff;
-        border-radius: 10px; padding: 12px 14px; width: 340px;
-        box-shadow: 0 8px 28px rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.08);
+        pointer-events: auto; background: #1b1b1b; color: #fff;
+        border-radius: 12px; padding: 12px 14px; width: 360px;
+        box-shadow: 0 12px 34px rgba(0,0,0,.62);
+        border: 1px solid rgba(255,255,255,.1);
+        backdrop-filter: blur(12px);
         animation: ds3-in .22s ease; font-family: var(--font-family, sans-serif);
+        transition: opacity .22s ease, transform .22s ease;
       }
-      @keyframes ds3-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-      .ds3-toast-head { display: flex; align-items: center; gap: 10px; }
-      .ds3-toast-ic { width: 22px; height: 22px; flex-shrink: 0; color: #1ed760; display: flex; align-items: center; justify-content: center; }
+      @keyframes ds3-in { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
+      .ds3-toast-head { display: flex; align-items: center; gap: 11px; }
+      .ds3-toast-art {
+        width: 40px; height: 40px; border-radius: 7px; flex-shrink: 0;
+        background: rgba(255,255,255,.07); overflow: hidden;
+        display: flex; align-items: center; justify-content: center;
+        position: relative; color: #1ed760;
+      }
+      .ds3-toast-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .ds3-toast-badge {
+        position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+        background: rgba(0,0,0,.45); opacity: 0; transition: opacity .15s;
+      }
+      .ds3-toast.is-busy .ds3-toast-art.has-art .ds3-toast-badge,
+      .ds3-toast.is-done .ds3-toast-art.has-art .ds3-toast-badge,
+      .ds3-toast.is-error .ds3-toast-art.has-art .ds3-toast-badge { opacity: 1; }
+      .ds3-toast-ic { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; color: #1ed760; }
       .ds3-toast-ic.is-busy svg { animation: ds3-spin 1s linear infinite; }
       .ds3-toast-ic.is-error { color: #f15e6c; }
       .ds3-toast-txt { min-width: 0; flex: 1; }
-      .ds3-toast-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .ds3-toast-sub { font-size: 11.5px; color: #b3b3b3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+      .ds3-toast-title { font-size: 13.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+      .ds3-toast-sub { font-size: 11.5px; color: #b3b3b3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
+      .ds3-toast-close {
+        background: transparent; border: none; color: #8c8c8c; cursor: pointer;
+        width: 24px; height: 24px; border-radius: 50%; display: inline-flex;
+        align-items: center; justify-content: center; flex-shrink: 0; padding: 0;
+        transition: background .15s, color .15s;
+      }
+      .ds3-toast-close:hover { background: rgba(255,255,255,.1); color: #fff; }
       .ds3-toast-bar { height: 3px; border-radius: 2px; background: rgba(255,255,255,.12); margin-top: 10px; overflow: hidden; }
       .ds3-toast-fill { height: 100%; width: 0%; background: #1ed760; border-radius: 2px; transition: width .3s ease; }
       .ds3-toast.is-error .ds3-toast-fill { background: #f15e6c; }
-      .ds3-toast.is-done .ds3-toast-fill { background: #1ed760; }
-      .ds3-toast-action {
-        margin-top: 9px; display: inline-block; font-size: 12px; font-weight: 700;
-        color: #1ed760; cursor: pointer; background: none; border: none; padding: 0;
-        letter-spacing: .2px;
+      .ds3-toast-actions {
+        display: flex; align-items: center; gap: 7px; margin-top: 10px; flex-wrap: wrap;
       }
-      .ds3-toast-action:hover { text-decoration: underline; }
+      .ds3-pill-btn {
+        display: inline-flex; align-items: center; gap: 5px;
+        height: 26px; padding: 0 11px; border-radius: 999px;
+        font-size: 11.5px; font-weight: 700; cursor: pointer;
+        border: 1px solid rgba(255,255,255,.15);
+        background: rgba(255,255,255,.08); color: #fff;
+        transition: background .15s, border-color .15s, transform .08s, color .15s;
+      }
+      .ds3-pill-btn:hover { background: rgba(255,255,255,.16); border-color: rgba(255,255,255,.32); }
+      .ds3-pill-btn:active { transform: scale(.96); }
+      .ds3-pill-btn.primary {
+        background: #1ed760; border-color: #1ed760; color: #000;
+      }
+      .ds3-pill-btn.primary:hover { background: #3be477; border-color: #3be477; }
+      .ds3-pill-btn.danger { color: #ff7b89; border-color: rgba(241,94,108,.35); }
+      .ds3-pill-btn.danger:hover { background: rgba(241,94,108,.16); }
+
+      /* Download Settings Modal */
+      .ds3-modal { display: flex; flex-direction: column; gap: 16px; color: var(--spice-text, #fff); font-family: var(--font-family, sans-serif); }
+      .ds3-status-card {
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        padding: 12px 14px; border-radius: 10px;
+        background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09);
+      }
+      .ds3-status-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .ds3-dot { width: 9px; height: 9px; border-radius: 50%; background: #f15e6c; flex-shrink: 0; }
+      .ds3-dot.up { background: #1ed760; box-shadow: 0 0 8px rgba(30,215,96,.6); }
+      .ds3-status-title { font-size: 13px; font-weight: 700; }
+      .ds3-status-sub { font-size: 11.5px; color: var(--spice-subtext, #b3b3b3); margin-top: 2px; }
+      .ds3-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+      .ds3-chip {
+        font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+        background: rgba(255,255,255,.08); color: #ddd;
+      }
+      .ds3-chip.ok { background: rgba(30,215,96,.16); color: #1ed760; }
+      .ds3-chip.warn { background: rgba(241,94,108,.16); color: #ff8592; }
+
+      .ds3-section { display: flex; flex-direction: column; gap: 10px; }
+      .ds3-sec-label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--spice-subtext, #a7a7a7); }
+      .ds3-field { display: flex; flex-direction: column; gap: 6px; }
+      .ds3-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      .ds3-label { font-size: 13px; font-weight: 600; color: var(--spice-text, #fff); }
+      .ds3-hint { font-size: 11.5px; color: var(--spice-subtext, #a7a7a7); }
+      .ds3-path-row { display: flex; gap: 8px; align-items: center; }
+      .ds3-input, .ds3-select {
+        width: 100%; height: 36px; border-radius: 8px; padding: 0 10px;
+        background: rgba(255,255,255,.07); color: #fff; font-size: 13px;
+        border: 1px solid rgba(255,255,255,.12); outline: none;
+        box-sizing: border-box;
+      }
+      .ds3-input:focus, .ds3-select:focus { border-color: #1ed760; }
+      .ds3-select option { background: #1f1f1f; color: #fff; }
+      .ds3-btn {
+        height: 36px; padding: 0 14px; border-radius: 999px; font-size: 12.5px; font-weight: 700;
+        cursor: pointer; border: 1px solid rgba(255,255,255,.18);
+        background: rgba(255,255,255,.08); color: #fff; white-space: nowrap;
+        display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+        transition: background .15s, border-color .15s, transform .08s;
+      }
+      .ds3-btn:hover { background: rgba(255,255,255,.15); border-color: rgba(255,255,255,.32); }
+      .ds3-btn:active { transform: scale(.97); }
+      .ds3-btn.primary { background: #1ed760; border-color: #1ed760; color: #000; }
+      .ds3-btn.primary:hover { background: #3be477; border-color: #3be477; }
+
+      .ds3-toggles {
+        display: flex; flex-direction: column; gap: 8px;
+        padding: 10px 12px; border-radius: 10px;
+        background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.07);
+      }
+      .ds3-toggle-row {
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        padding: 4px 0; cursor: pointer;
+      }
+      .ds3-switch {
+        position: relative; width: 38px; height: 22px; flex-shrink: 0;
+        background: rgba(255,255,255,.22); border-radius: 999px;
+        transition: background .18s; border: none; padding: 0; cursor: pointer;
+      }
+      .ds3-switch[aria-checked="true"] { background: #1ed760; }
+      .ds3-switch::after {
+        content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+        border-radius: 50%; background: #fff; transition: transform .18s;
+      }
+      .ds3-switch[aria-checked="true"]::after { transform: translateX(16px); }
+
+      .ds3-seg { display: flex; gap: 6px; }
+      .ds3-seg button {
+        flex: 1; height: 34px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14);
+        background: rgba(255,255,255,.05); color: #ccc; font-size: 12.5px; font-weight: 700; cursor: pointer;
+      }
+      .ds3-seg button.active { background: rgba(30,215,96,.18); border-color: #1ed760; color: #1ed760; }
+
+      .ds3-modal-foot {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        padding-top: 6px; border-top: 1px solid rgba(255,255,255,.08);
+      }
+      .ds3-foot-left { display: flex; gap: 8px; flex-wrap: wrap; }
     `;
     document.head.appendChild(s);
   }
@@ -214,20 +426,38 @@
   const ICON_SPIN = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 4V2A10 10 0 0 0 2 12h2a8 8 0 0 1 8-8z"/></svg>`;
   const ICON_CHECK = `<svg width="16" height="16" viewBox="0 0 24 24" fill="#1ed760"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>`;
   const ICON_ERR = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 1 21h22L12 2zm1 15h-2v-2h2v2zm0-4h-2V9h2v4z"/></svg>`;
+  const ICON_CLOSE = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.4 4.29 19.71 2.88 18.29 9.17 12 2.88 5.71 4.29 4.29l6.3 6.3 6.29-6.3z"/></svg>`;
+  const ICON_PLAY = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>`;
+  const ICON_FOLDER = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>`;
+  const ICON_SETTINGS = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94a7.43 7.43 0 0 0 .05-.94 7.43 7.43 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.28 7.28 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.49-.42h-3.84a.5.5 0 0 0-.49.42l-.36 2.54a7.28 7.28 0 0 0-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.43 7.43 0 0 0-.05.94c0 .32.02.63.05.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.39 1.05.71 1.63.94l.36 2.54a.5.5 0 0 0 .49.42h3.84a.5.5 0 0 0 .49-.42l.36-2.54c.58-.23 1.13-.55 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>`;
 
-  const CTX_DL = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>`;
-  const CTX_REDL = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M17.65 6.35A8 8 0 1 0 19.73 14h-2.08A6 6 0 1 1 12 6a5.9 5.9 0 0 1 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>`;
-  const CTX_FOLDER = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>`;
-  const CTX_QUALITY = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg>`;
+  const CTX_DL = ICON_DL;
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Toasts
+  // Toasts (cover art, hover-paused auto-hide, multi-action pills)
   // ───────────────────────────────────────────────────────────────────────────
+  const toastTimers = new Map();
+  const toastHovered = new Set();
+
   function toastRoot() {
     let r = document.getElementById("ds3-toasts");
     if (!r) { r = document.createElement("div"); r.id = "ds3-toasts"; document.body.appendChild(r); }
     return r;
   }
+
+  function scheduleToastHide(id, ms) {
+    if (toastTimers.has(id)) { clearTimeout(toastTimers.get(id)); toastTimers.delete(id); }
+    if (!ms || ms <= 0) return;
+    const t = setTimeout(() => {
+      if (toastHovered.has(id)) {
+        scheduleToastHide(id, 2500);
+        return;
+      }
+      hideToast(id);
+    }, ms);
+    toastTimers.set(id, t);
+  }
+
   function showToast(id, title, sub, opts = {}) {
     let el = document.getElementById("ds3-toast-" + id);
     if (!el) {
@@ -236,57 +466,102 @@
       el.id = "ds3-toast-" + id;
       el.innerHTML =
         `<div class="ds3-toast-head">
-           <div class="ds3-toast-ic"></div>
+           <div class="ds3-toast-art"><div class="ds3-toast-badge"><div class="ds3-toast-ic"></div></div></div>
            <div class="ds3-toast-txt">
              <div class="ds3-toast-title"></div>
              <div class="ds3-toast-sub"></div>
            </div>
+           <button class="ds3-toast-close" type="button" title="Dismiss">${ICON_CLOSE}</button>
          </div>
          <div class="ds3-toast-bar"><div class="ds3-toast-fill"></div></div>
-         <button class="ds3-toast-action" type="button" style="display:none"></button>`;
+         <div class="ds3-toast-actions" style="display:none"></div>`;
+      el.querySelector(".ds3-toast-close").addEventListener("click", (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (typeof el._onClose === "function") el._onClose();
+        hideToast(id);
+      });
+      el.addEventListener("mouseenter", () => toastHovered.add(id));
+      el.addEventListener("mouseleave", () => toastHovered.delete(id));
       toastRoot().appendChild(el);
     }
-    el.querySelector(".ds3-toast-title").textContent = title;
+
+    el._onClose = opts.onClose || null;
+    el.querySelector(".ds3-toast-title").textContent = title || "";
     el.querySelector(".ds3-toast-sub").textContent = sub || "";
+
+    const art = el.querySelector(".ds3-toast-art");
+    if (opts.cover && art.dataset.cover !== opts.cover) {
+      art.dataset.cover = opts.cover;
+      const oldImg = art.querySelector("img");
+      if (oldImg) oldImg.remove();
+      const img = document.createElement("img");
+      img.src = opts.cover;
+      img.alt = "";
+      img.onerror = () => { img.remove(); art.classList.remove("has-art"); };
+      art.prepend(img);
+      art.classList.add("has-art");
+    }
+
     const ic = el.querySelector(".ds3-toast-ic");
     ic.classList.toggle("is-busy", !!opts.busy);
     ic.classList.toggle("is-error", !!opts.error);
     ic.innerHTML = opts.error ? ICON_ERR : (opts.busy ? ICON_SPIN : ICON_CHECK);
+
+    el.classList.toggle("is-busy", !!opts.busy);
     el.classList.toggle("is-error", !!opts.error);
     el.classList.toggle("is-done", !!opts.done);
+
     const fill = el.querySelector(".ds3-toast-fill");
     fill.style.width = Math.max(0, Math.min(100, opts.progress ?? 0)) + "%";
 
-    const act = el.querySelector(".ds3-toast-action");
-    if (opts.actionLabel && opts.onAction) {
-      act.style.display = "inline-block";
-      act.textContent = opts.actionLabel;
-      act.onclick = (e) => {
-        e.preventDefault(); e.stopPropagation();
-        hideToast(id);
-        try { opts.onAction(); } catch (err) { console.error("[download-song]", err); }
-      };
+    const actionsEl = el.querySelector(".ds3-toast-actions");
+    const actions = Array.isArray(opts.actions) ? opts.actions.filter(Boolean) : [];
+    if (!actions.length && opts.actionLabel && opts.onAction) {
+      actions.push({ label: opts.actionLabel, primary: true, onClick: opts.onAction });
+    }
+    actionsEl.innerHTML = "";
+    if (actions.length) {
+      actionsEl.style.display = "flex";
+      for (const a of actions) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "ds3-pill-btn" + (a.primary ? " primary" : "") + (a.danger ? " danger" : "");
+        b.innerHTML = (a.icon ? a.icon : "") + `<span>${escapeHtml(a.label)}</span>`;
+        b.addEventListener("click", (e) => {
+          e.preventDefault(); e.stopPropagation();
+          if (a.closeToast) hideToast(id);
+          try { a.onClick && a.onClick(); } catch (err) { console.error("[download-song]", err); }
+        });
+        actionsEl.appendChild(b);
+      }
     } else {
-      act.style.display = "none";
-      act.onclick = null;
+      actionsEl.style.display = "none";
     }
 
-    if (opts.autoHide) setTimeout(() => hideToast(id), opts.autoHide);
+    if (opts.autoHide) scheduleToastHide(id, opts.autoHide);
+    else if (toastTimers.has(id)) { clearTimeout(toastTimers.get(id)); toastTimers.delete(id); }
     return el;
   }
+
   function hideToast(id) {
+    toastHovered.delete(id);
+    if (toastTimers.has(id)) { clearTimeout(toastTimers.get(id)); toastTimers.delete(id); }
     const el = document.getElementById("ds3-toast-" + id);
-    if (el) { el.style.opacity = "0"; el.style.transform = "translateY(8px)"; setTimeout(() => el.remove(), 220); }
+    if (el) {
+      el.style.opacity = "0";
+      el.style.transform = "translateY(8px)";
+      setTimeout(() => el.remove(), 220);
+    }
   }
 
   // ───────────────────────────────────────────────────────────────────────────
   // Server client (auto-discovery across ports + hosts)
   // ───────────────────────────────────────────────────────────────────────────
-  async function fetchJson(url, timeoutMs) {
+  async function fetchJson(url, timeoutMs, fetchOpts = {}) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(url, { signal: ctrl.signal, cache: "no-store" });
+      const res = await fetch(url, { signal: ctrl.signal, cache: "no-store", ...fetchOpts });
       if (!res.ok) throw new Error("HTTP " + res.status);
       return await res.json();
     } finally { clearTimeout(t); }
@@ -351,6 +626,42 @@
     }
   }
 
+  async function apiPost(path, body, timeoutMs = 6000) {
+    if (!serverBase) throw new Error("SERVER_OFFLINE");
+    try {
+      return await fetchJson(serverBase + path, timeoutMs, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {}),
+      });
+    } catch (e) {
+      if (e && (e.name === "TypeError" || e.name === "AbortError")) {
+        serverUp = false;
+        updatePlayerDot();
+      }
+      throw e;
+    }
+  }
+
+  async function openLocalFile(filePath) {
+    try {
+      if (!serverUp) await refreshServerState();
+      if (!serverUp) { notify('Server offline - run "install.bat" once', true); return; }
+      await apiGet("/open-file?file=" + encodeURIComponent(filePath), 4000);
+    } catch { notify("Could not open downloaded song", true); }
+  }
+
+  async function revealInFolder(opts = {}) {
+    try {
+      if (!serverUp) await refreshServerState();
+      if (!serverUp) { notify('Server offline - run "install.bat" once', true); return; }
+      const qs = [];
+      if (opts.file) qs.push("file=" + encodeURIComponent(opts.file));
+      if (opts.dir) qs.push("dir=" + encodeURIComponent(opts.dir));
+      await apiGet("/reveal" + (qs.length ? "?" + qs.join("&") : ""), 4000);
+    } catch { notify("Could not open folder", true); }
+  }
+
   async function ensureSetup() {
     if (setupDone) return;
     try {
@@ -373,9 +684,10 @@
     return d.jobId;
   }
 
-  async function pollJob(jobId, onUpdate) {
+  async function pollJob(jobId, onUpdate, cancelRef) {
     const deadline = Date.now() + JOB_TIMEOUT_MS;
     while (Date.now() < deadline) {
+      if (cancelRef && cancelRef.cancelled) throw new Error("CANCELLED");
       let job = null;
       try { job = await apiGet("/job/" + jobId, 6000); }
       catch (e) {
@@ -395,9 +707,11 @@
     try {
       const d = await apiGet("/history", 5000);
       if (d && Array.isArray(d.items)) {
-        downloadedSet.clear();
+        downloadedFiles.clear();
         for (const it of d.items) {
-          if (it.spotify_id && it.exists !== false) downloadedSet.add(it.spotify_id);
+          if (it.spotify_id && it.exists !== false) {
+            downloadedFiles.set(it.spotify_id, it.file || "");
+          }
         }
         refreshAllRowButtons();
       }
@@ -405,7 +719,7 @@
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Track metadata (GraphQL)
+  // Track & Collection Metadata
   // ───────────────────────────────────────────────────────────────────────────
   function extractArtists(t) {
     const out = [], seen = new Set();
@@ -415,13 +729,15 @@
     };
     for (const arr of [t && t.artists && t.artists.items,
                        t && t.firstArtist && t.firstArtist.items,
-                       t && t.otherArtists && t.otherArtists.items]) {
+                       t && t.otherArtists && t.otherArtists.items,
+                       Array.isArray(t && t.artists) ? t.artists : null]) {
       if (Array.isArray(arr)) for (const a of arr) push(a);
     }
     return out;
   }
   function extractCover(t) {
     const src = (t && t.albumOfTrack && t.albumOfTrack.coverArt && t.albumOfTrack.coverArt.sources) ||
+                (t && t.coverArt && t.coverArt.sources) ||
                 (t && t.visualIdentity && t.visualIdentity.squareCoverImage &&
                  t.visualIdentity.squareCoverImage.image &&
                  t.visualIdentity.squareCoverImage.image.data &&
@@ -429,7 +745,6 @@
     return (src[0] && src[0].url) || "";
   }
 
-  // Read title/artists/cover from the rendered row (last resort).
   function domMeta(uri) {
     const btn = document.querySelector(`.ds3-row-btn[data-ds-uri="${CSS.escape(uri)}"]`);
     const row = btn && btn.closest('[role="row"]');
@@ -465,6 +780,8 @@
       metadataCache.set(uri, merged);
       return merged;
     }
+
+    if (cached.name) return cached;
 
     if (defs && loader) {
       for (const name of TRACK_DEFS) {
@@ -514,8 +831,128 @@
     return { uri, name: cached.name || "", artists: cached.artists || [], album: cached.album || "", cover: cached.cover || "", durationMs: cached.durationMs || 0 };
   }
 
+  function normalizePlaylistItem(it) {
+    if (!it) return null;
+    const t = it.item && it.item.uri ? it.item : it;
+    const uri = t.uri || (t.track && t.track.uri);
+    if (!isTrackUri(uri)) return null;
+    const name = t.name || "";
+    const artists = (Array.isArray(t.artists) ? t.artists : extractArtists(t))
+      .map(a => typeof a === "string" ? a : (a && (a.name || (a.profile && a.profile.name))))
+      .filter(Boolean);
+    const album = (t.album && t.album.name) || (t.albumOfTrack && t.albumOfTrack.name) || "";
+    const cover =
+      (t.album && t.album.images && t.album.images[0] && t.album.images[0].url) ||
+      (t.images && t.images[0] && t.images[0].url) ||
+      extractCover(t) || "";
+    const durationMs = Number((t.duration && (t.duration.milliseconds || t.duration.totalMilliseconds)) || t.duration_ms || 0);
+    if (name) {
+      metadataCache.set(uri, { uri, name, artists, album, cover, durationMs });
+    }
+    return { uri, name, artists, album, cover, durationMs };
+  }
+
+  async function fetchCollectionTracks(uri) {
+    let name = "";
+    let cover = "";
+    let tracks = [];
+
+    if (isPlaylistUri(uri)) {
+      // 1) Spicetify Platform PlaylistAPI (fastest & supports Liked/private/collab playlists)
+      const api = Spicetify.Platform && Spicetify.Platform.PlaylistAPI;
+      if (api) {
+        try {
+          if (typeof api.getPlaylist === "function") {
+            const pl = await api.getPlaylist(uri, {}, { limit: 1000 });
+            if (pl) {
+              name = (pl.metadata && pl.metadata.name) || pl.name || "";
+              const imgs = (pl.metadata && pl.metadata.images) || pl.images || [];
+              cover = (imgs[0] && imgs[0].url) || "";
+              const rawItems = (pl.contents && pl.contents.items) || [];
+              tracks = rawItems.map(normalizePlaylistItem).filter(Boolean);
+            }
+          }
+          if (!tracks.length && typeof api.getContents === "function") {
+            const [meta, cont] = await Promise.all([
+              typeof api.getMetadata === "function" ? api.getMetadata(uri).catch(() => null) : null,
+              api.getContents(uri, { limit: 1000 }).catch(() => null),
+            ]);
+            if (meta) {
+              name = meta.name || name;
+              cover = (meta.images && meta.images[0] && meta.images[0].url) || cover;
+            }
+            if (cont && Array.isArray(cont.items)) {
+              tracks = cont.items.map(normalizePlaylistItem).filter(Boolean);
+            }
+          }
+        } catch {}
+      }
+
+      // 2) CosmosAsync fallback
+      if (!tracks.length && Spicetify.CosmosAsync) {
+        try {
+          const res = await Spicetify.CosmosAsync.get(`sp://core-playlist/v1/playlist/${uri}`);
+          if (res) {
+            name = (res.playlist && res.playlist.name) || name;
+            const rawItems = res.items || [];
+            tracks = rawItems.map(normalizePlaylistItem).filter(Boolean);
+          }
+        } catch {}
+      }
+    } else if (isAlbumUri(uri)) {
+      const defs = Spicetify.GraphQL && Spicetify.GraphQL.Definitions;
+      const loader = Spicetify.Platform && Spicetify.Platform.GraphQLLoader;
+      if (defs && loader && (defs.getAlbum || defs.albumUnion)) {
+        try {
+          const def = defs.getAlbum || defs.albumUnion;
+          const res = await loader(def, { uri, locale: "", offset: 0, limit: 300 });
+          const alb = res && res.data && (res.data.albumUnion || res.data.album);
+          if (alb) {
+            name = alb.name || "";
+            cover = extractCover(alb);
+            const items = (alb.tracksV2 && alb.tracksV2.items) || (alb.tracks && alb.tracks.items) || [];
+            tracks = items.map(it => {
+              const t = (it && it.track) || it;
+              if (!t || !t.uri) return null;
+              const n = t.name || "";
+              const artists = extractArtists(t).map(a => a.name);
+              const durationMs = Number(t.duration && t.duration.totalMilliseconds) || 0;
+              if (n) metadataCache.set(t.uri, { uri: t.uri, name: n, artists, album: name, cover, durationMs });
+              return { uri: t.uri, name: n, artists, album: name, cover, durationMs };
+            }).filter(Boolean);
+          }
+        } catch {}
+      }
+      if (!tracks.length && Spicetify.CosmosAsync) {
+        const albumId = ALBUM_URI_RE.exec(uri)[1];
+        try {
+          const alb = await Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/albums/${albumId}`);
+          if (alb) {
+            name = alb.name || name;
+            cover = (alb.images && alb.images[0] && alb.images[0].url) || cover;
+            const items = (alb.tracks && alb.tracks.items) || [];
+            tracks = items.map(t => {
+              const turi = t && t.uri;
+              if (!isTrackUri(turi)) return null;
+              const artists = (t.artists || []).map(a => a.name).filter(Boolean);
+              const durationMs = Number(t.duration_ms) || 0;
+              if (t.name) metadataCache.set(turi, { uri: turi, name: t.name, artists, album: name, cover, durationMs });
+              return { uri: turi, name: t.name || "", artists, album: name, cover, durationMs };
+            }).filter(Boolean);
+          }
+        } catch {}
+      }
+    }
+
+    if (!name) {
+      const h1 = document.querySelector("main h1");
+      name = (h1 && h1.textContent && h1.textContent.trim()) || "Playlist";
+    }
+    return { uri, name, cover, tracks };
+  }
+
   // ───────────────────────────────────────────────────────────────────────────
-  // YouTube best match (same scoring engine as Play Unavailable)
+  // YouTube best match
   // ───────────────────────────────────────────────────────────────────────────
   async function searchPiped(base, q) {
     const d = await fetchJson(`${base}/search?q=${encodeURIComponent(q)}&filter=videos`, 3600);
@@ -631,48 +1068,161 @@
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Download orchestration
+  // Download orchestration (single tracks + playlist/album batches)
   // ───────────────────────────────────────────────────────────────────────────
   function enqueue(uri, force = false) {
     if (!isTrackUri(uri)) return;
     const id = trackId(uri);
 
     if (busyUris.has(uri)) { notify("Already downloading this track..."); return; }
-    if (!force && downloadedSet.has(id)) {
-      showToast("d" + id, "Already in Local Files", "Use Re-download to replace it", {
-        done: true, progress: 100, autoHide: 7000,
-        actionLabel: "Re-download",
-        onAction: () => enqueue(uri, true),
+    if (!force && settings.skipExisting && downloadedFiles.has(id)) {
+      const filePath = downloadedFiles.get(id);
+      const cached = metadataCache.get(uri) || domMeta(uri) || {};
+      const title = cached.name || "Track already downloaded";
+      const sub = (cached.artists && cached.artists.length ? cached.artists.join(", ") + " • " : "") + "Saved in Downloads";
+      const actions = [];
+      if (filePath) actions.push({ label: "Open Song", icon: ICON_PLAY, primary: true, onClick: () => openLocalFile(filePath) });
+      actions.push({ label: "Open Folder", icon: ICON_FOLDER, primary: !filePath, onClick: () => revealInFolder({ file: filePath }) });
+      actions.push({ label: "Re-download", closeToast: true, onClick: () => enqueue(uri, true) });
+      showToast("d" + id, title, sub, {
+        done: true, progress: 100, cover: cached.cover || "", autoHide: 8500, actions,
       });
       return;
     }
-    if (queue.some(q => q.uri === uri)) return;
+    if (queue.some(q => q.uri === uri && !q.batchId)) return;
     queue.push({ uri, force });
     processQueue();
   }
 
+  function updateBatchToast(batch) {
+    const completed = batch.done + batch.skipped + batch.failed;
+    const pct = batch.total ? Math.round((completed / batch.total) * 100) : 100;
+    const finished = batch.cancelled || completed >= batch.total;
+    const targetFolder = batch.subfolder && serverTools.saveDir
+      ? `${serverTools.saveDir}\\${batch.subfolder}`
+      : (serverTools.saveDir || "");
+
+    const actions = [];
+    if (targetFolder) {
+      actions.push({
+        label: "Open Folder",
+        icon: ICON_FOLDER,
+        primary: finished,
+        onClick: () => revealInFolder({ dir: targetFolder, file: batch.lastFile }),
+      });
+    }
+    if (!finished) {
+      actions.push({
+        label: "Cancel",
+        danger: true,
+        onClick: () => {
+          batch.cancelled = true;
+          updateBatchToast(batch);
+        },
+      });
+    }
+
+    let sub = "";
+    if (batch.cancelled) {
+      sub = `Cancelled (${batch.done + batch.skipped} saved of ${batch.total})`;
+    } else if (finished) {
+      const parts = [];
+      if (batch.done) parts.push(`${batch.done} downloaded`);
+      if (batch.skipped) parts.push(`${batch.skipped} skipped`);
+      if (batch.failed) parts.push(`${batch.failed} failed`);
+      sub = (batch.subfolder ? `${batch.subfolder}/ • ` : "") + (parts.join(", ") || "Complete");
+    } else {
+      const curLabel = batch.currentTrack ? ` • ${batch.currentTrack}` : "";
+      sub = `${completed} / ${batch.total}${curLabel}`;
+    }
+
+    showToast(batch.toastId, batch.name, sub, {
+      busy: !finished,
+      done: finished && !batch.cancelled,
+      error: batch.cancelled,
+      cover: batch.cover || "",
+      progress: finished ? 100 : Math.max(4, pct),
+      autoHide: finished ? 10000 : 0,
+      actions,
+      onClose: () => { if (!finished) batch.cancelled = true; },
+    });
+  }
+
+  async function enqueueCollection(uri) {
+    const batchId = "col_" + Date.now().toString(36);
+    const toastId = "b_" + batchId;
+    showToast(toastId, "Loading tracks...", "Reading playlist from Spotify", { busy: true, progress: 5 });
+
+    const data = await fetchCollectionTracks(uri);
+    if (!data.tracks.length) {
+      showToast(toastId, data.name || "Empty collection", "No downloadable tracks found", { error: true, autoHide: 5000 });
+      return;
+    }
+
+    const subfolder = settings.playlistSubfolders ? data.name : "";
+    const batch = {
+      id: batchId,
+      toastId,
+      name: data.name,
+      cover: data.cover,
+      subfolder,
+      total: data.tracks.length,
+      done: 0,
+      skipped: 0,
+      failed: 0,
+      cancelled: false,
+      currentTrack: data.tracks[0].name || "",
+      lastFile: "",
+    };
+    activeBatches.set(batchId, batch);
+    updateBatchToast(batch);
+
+    data.tracks.forEach((tr, idx) => {
+      queue.push({
+        uri: tr.uri,
+        force: false,
+        subfolder,
+        index: idx + 1,
+        batch,
+      });
+    });
+    processQueue();
+  }
+
   function processQueue() {
-    while (running < MAX_PARALLEL && queue.length) {
+    const limit = Math.max(1, Math.min(3, Number(settings.concurrency) || 2));
+    while (running < limit && queue.length) {
       const job = queue.shift();
+      if (job.batch && job.batch.cancelled) continue;
       running++;
-      runDownload(job.uri, job.force)
+      runDownload(job)
         .catch(e => console.error("[download-song] job failed", e))
         .finally(() => { running--; processQueue(); });
     }
   }
 
-  async function runDownload(uri, force) {
+  async function runDownload(jobSpec) {
+    const { uri, force, subfolder, index, batch } = jobSpec;
     const id = trackId(uri);
+    if (batch && batch.cancelled) return;
+
     busyUris.add(uri);
     setRowState(uri);
     const toastId = "d" + id;
-    showToast(toastId, "Preparing download...", "", { busy: true, progress: 3 });
+    const cached = metadataCache.get(uri) || domMeta(uri) || {};
+
+    if (!batch) {
+      showToast(toastId, cached.name || "Preparing download...", "", {
+        busy: true, progress: 3, cover: cached.cover || "",
+      });
+    }
 
     let lastErr = null;
     let done = false;
 
     for (let attempt = 0; attempt < 2 && !done; attempt++) {
       try {
+        if (batch && batch.cancelled) throw new Error("CANCELLED");
         if (!serverUp) await refreshServerState();
         if (!serverUp) throw new Error("SERVER_OFFLINE");
         await ensureSetup();
@@ -681,8 +1231,18 @@
         const meta = await getMetadata(uri);
         if (!meta.name) throw new Error("Could not read track metadata");
 
-        showToast(toastId, meta.name, "Finding best YouTube match...", { busy: true, progress: 8 });
+        if (batch) {
+          batch.currentTrack = meta.name;
+          updateBatchToast(batch);
+        } else {
+          showToast(toastId, meta.name, "Finding best YouTube match...", {
+            busy: true, progress: 8, cover: meta.cover || cached.cover || "",
+          });
+        }
+
         const match = await findBestMatch(meta);
+        if (batch && batch.cancelled) throw new Error("CANCELLED");
+
         const title = (meta.name || "").trim();
         const artist = (meta.artists || []).join(", ");
         const query = [artist, title].filter(Boolean).join(" ");
@@ -695,27 +1255,62 @@
           artist,
           album: meta.album || "",
           cover: meta.cover || "",
-          quality: getQuality(),
+          quality: settings.quality,
+          filenameFormat: settings.filenameFormat,
+          subfolder: subfolder || "",
+          index: index ? String(index) : "",
+          embedCover: settings.embedCover ? "1" : "0",
+          embedTags: settings.embedTags ? "1" : "0",
+          skipExisting: settings.skipExisting ? "1" : "0",
           force: force ? "1" : "",
         });
 
-        const job = await pollJob(jobId, (j) => {
-          const p = Math.max(5, Math.min(99, j.progress || 5));
-          showToast(toastId, j.skipped ? "Already in Local Files" : title,
-            j.message || "Working...", { busy: j.status !== "done", progress: p });
-        });
+        const res = await pollJob(jobId, (j) => {
+          if (batch) {
+            batch.currentTrack = `${title} (${Math.max(5, Math.min(99, j.progress || 5))}%)`;
+            updateBatchToast(batch);
+          } else {
+            const p = Math.max(5, Math.min(99, j.progress || 5));
+            showToast(toastId, j.skipped ? title : title,
+              j.message || "Working...", {
+                busy: j.status !== "done",
+                progress: p,
+                cover: meta.cover || "",
+              });
+          }
+        }, batch);
 
-        downloadedSet.add(id);
+        const savedFile = (res && res.file) || "";
+        if (savedFile) downloadedFiles.set(id, savedFile);
         refreshRowsForUri(uri);
-        showToast(toastId, title, job.skipped ? "Already downloaded" : "Saved to Spotify Local Files",
-          { done: true, progress: 100, autoHide: 4500 });
-        notify("Downloaded: " + title);
+
+        if (batch) {
+          if (res && res.skipped) batch.skipped++;
+          else batch.done++;
+          if (savedFile) batch.lastFile = savedFile;
+          updateBatchToast(batch);
+        } else {
+          const actions = [];
+          if (savedFile) {
+            actions.push({ label: "Open Song", icon: ICON_PLAY, primary: true, onClick: () => openLocalFile(savedFile) });
+          }
+          actions.push({ label: "Open Folder", icon: ICON_FOLDER, primary: !savedFile, onClick: () => revealInFolder({ file: savedFile, dir: res && res.folder }) });
+          actions.push({ label: "Re-download", closeToast: true, onClick: () => enqueue(uri, true) });
+
+          showToast(toastId, title, (res && res.skipped) ? "Already downloaded" : "Saved to Local Files", {
+            done: true, progress: 100, cover: meta.cover || "", autoHide: 9000, actions,
+          });
+          notify("Downloaded: " + title);
+        }
         done = true;
       } catch (e) {
+        if (String(e && e.message) === "CANCELLED") { done = true; break; }
         lastErr = e;
         if (attempt === 0 && isTransient(e)) {
-          showToast(toastId, "Retrying...", "Connection hiccup", { busy: true, progress: 4 });
-          await sleep(1600);
+          if (!batch) {
+            showToast(toastId, "Retrying...", "Connection hiccup", { busy: true, progress: 4, cover: cached.cover || "" });
+          }
+          await sleep(1500);
           continue;
         }
         break;
@@ -724,12 +1319,19 @@
 
     if (!done) {
       const msg = friendlyError(lastErr);
-      showToast(toastId, "Download failed", msg, {
-        error: true, autoHide: 10000,
-        actionLabel: "Retry",
-        onAction: () => enqueue(uri, true),
-      });
-      notify("Download failed: " + msg, true);
+      if (batch) {
+        batch.failed++;
+        updateBatchToast(batch);
+      } else {
+        showToast(toastId, "Download failed", msg, {
+          error: true, cover: cached.cover || "", autoHide: 10000,
+          actions: [
+            { label: "Retry", primary: true, closeToast: true, onClick: () => enqueue(uri, true) },
+            serverUp ? null : { label: "Settings", onClick: () => openSettingsModal() },
+          ],
+        });
+        notify("Download failed: " + msg, true);
+      }
       console.error("[download-song] error", lastErr);
     }
 
@@ -738,7 +1340,202 @@
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Row buttons
+  // Settings Modal (Profile Menu -> Download Settings)
+  // ───────────────────────────────────────────────────────────────────────────
+  async function openSettingsModal() {
+    await refreshServerState();
+    await syncSettingsWithServer();
+
+    const wrap = document.createElement("div");
+    wrap.className = "ds3-modal";
+
+    const cur = { ...settings };
+    const saveDirDisplay = cur.saveDir || serverTools.saveDir || "Music\\Spotify Downloads (run install.bat)";
+    const dlCount = downloadedFiles.size;
+
+    const qualityOptions = Object.entries(QUALITY_LABELS)
+      .map(([k, lbl]) => `<option value="${k}"${cur.quality === k ? " selected" : ""}>${escapeHtml(lbl)}</option>`)
+      .join("");
+    const formatOptions = Object.entries(FORMAT_LABELS)
+      .map(([k, lbl]) => `<option value="${k}"${cur.filenameFormat === k ? " selected" : ""}>${escapeHtml(lbl)}</option>`)
+      .join("");
+
+    const switchHtml = (id, label, hint, checked) => `
+      <div class="ds3-toggle-row" data-toggle="${id}">
+        <div>
+          <div class="ds3-label">${escapeHtml(label)}</div>
+          <div class="ds3-hint">${escapeHtml(hint)}</div>
+        </div>
+        <button type="button" class="ds3-switch" id="ds3-sw-${id}" role="switch" aria-checked="${checked ? "true" : "false"}"></button>
+      </div>`;
+
+    wrap.innerHTML = `
+      <div class="ds3-status-card">
+        <div class="ds3-status-left">
+          <div class="ds3-dot ${serverUp ? "up" : ""}" id="ds3-st-dot"></div>
+          <div>
+            <div class="ds3-status-title" id="ds3-st-title">${serverUp ? `Helper Online (v${escapeHtml(serverTools.version || VERSION)} • port ${serverPort})` : "Helper Server Offline"}</div>
+            <div class="ds3-status-sub">${serverUp ? `${dlCount} downloaded track${dlCount === 1 ? "" : "s"} indexed` : 'Run "install.bat" once to start background converter'}</div>
+          </div>
+        </div>
+        <div class="ds3-chips">
+          <span class="ds3-chip ${serverTools.ffmpeg ? "ok" : "warn"}">ffmpeg ${serverTools.ffmpeg ? "✓" : "✗"}</span>
+          <span class="ds3-chip ${serverTools.ytdlp ? "ok" : "warn"}">yt-dlp ${serverTools.ytdlp ? "✓" : "fallback"}</span>
+        </div>
+      </div>
+
+      <div class="ds3-section">
+        <div class="ds3-sec-label">Storage</div>
+        <div class="ds3-field">
+          <div class="ds3-label">Downloads Folder</div>
+          <div class="ds3-path-row">
+            <input type="text" class="ds3-input" id="ds3-in-savedir" value="${escapeHtml(saveDirDisplay)}" ${serverUp ? "" : "readonly"} />
+            <button type="button" class="ds3-btn" id="ds3-btn-browse" ${serverUp ? "" : "disabled"}>Browse…</button>
+          </div>
+          <div class="ds3-hint">Playlists &amp; albums save inside subfolders here when enabled below.</div>
+        </div>
+      </div>
+
+      <div class="ds3-section">
+        <div class="ds3-sec-label">Audio &amp; Filenames</div>
+        <div class="ds3-field-row">
+          <div class="ds3-field">
+            <div class="ds3-label">MP3 Quality</div>
+            <select class="ds3-select" id="ds3-sel-quality">${qualityOptions}</select>
+          </div>
+          <div class="ds3-field">
+            <div class="ds3-label">File Naming</div>
+            <select class="ds3-select" id="ds3-sel-format">${formatOptions}</select>
+          </div>
+        </div>
+        <div class="ds3-field">
+          <div class="ds3-label">Parallel Downloads</div>
+          <div class="ds3-seg" id="ds3-seg-conc">
+            <button type="button" data-val="1" class="${cur.concurrency === 1 ? "active" : ""}">1 (Gentle)</button>
+            <button type="button" data-val="2" class="${cur.concurrency === 2 ? "active" : ""}">2 (Balanced)</button>
+            <button type="button" data-val="3" class="${cur.concurrency === 3 ? "active" : ""}">3 (Fast)</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="ds3-toggles">
+        ${switchHtml("playlistSubfolders", "Playlist & album subfolders", "Save tracks inside Downloads/<Playlist Name>/", cur.playlistSubfolders)}
+        ${switchHtml("skipExisting", "Skip already downloaded songs", "Avoid re-downloading tracks already on disk", cur.skipExisting)}
+        ${switchHtml("embedCover", "Embed album cover & ID3 tags", "Write title, artist, album, and front cover art into MP3", cur.embedCover)}
+        ${switchHtml("registerLocalFiles", "Auto-register Spotify Local Files", "Keep download folders visible in Spotify Local Files", cur.registerLocalFiles)}
+      </div>
+
+      <div class="ds3-modal-foot">
+        <div class="ds3-foot-left">
+          <button type="button" class="ds3-btn" id="ds3-btn-openfolder">Open Folder</button>
+          <button type="button" class="ds3-btn" id="ds3-btn-clearhist">Clear Cache</button>
+        </div>
+        <button type="button" class="ds3-btn primary" id="ds3-btn-save">Save Settings</button>
+      </div>
+    `;
+
+    // Wire switches
+    wrap.querySelectorAll(".ds3-toggle-row").forEach(row => {
+      const key = row.dataset.toggle;
+      const sw = row.querySelector(".ds3-switch");
+      row.addEventListener("click", () => {
+        const next = sw.getAttribute("aria-checked") !== "true";
+        sw.setAttribute("aria-checked", next ? "true" : "false");
+        cur[key] = next;
+      });
+    });
+
+    // Wire concurrency segmented buttons
+    wrap.querySelectorAll("#ds3-seg-conc button").forEach(b => {
+      b.addEventListener("click", () => {
+        wrap.querySelectorAll("#ds3-seg-conc button").forEach(x => x.classList.remove("active"));
+        b.classList.add("active");
+        cur.concurrency = Number(b.dataset.val) || 2;
+      });
+    });
+
+    // Wire Browse folder picker
+    const pathInput = wrap.querySelector("#ds3-in-savedir");
+    const browseBtn = wrap.querySelector("#ds3-btn-browse");
+    browseBtn.addEventListener("click", async () => {
+      browseBtn.disabled = true;
+      browseBtn.textContent = "Opening…";
+      try {
+        const res = await apiGet("/choose-folder", 120000);
+        if (res && !res.cancelled && res.path) {
+          pathInput.value = res.path;
+          cur.saveDir = res.path;
+          await loadHistory();
+          notify("Downloads folder updated");
+        }
+      } catch {
+        notify("Could not open folder picker", true);
+      } finally {
+        browseBtn.disabled = !serverUp;
+        browseBtn.textContent = "Browse…";
+      }
+    });
+
+    wrap.querySelector("#ds3-btn-openfolder").addEventListener("click", () => {
+      revealInFolder({ dir: pathInput.value.trim() || "" });
+    });
+
+    wrap.querySelector("#ds3-btn-clearhist").addEventListener("click", async () => {
+      try {
+        if (!serverUp) { notify("Server offline", true); return; }
+        await apiPost("/clear-history", {}, 4000);
+        downloadedFiles.clear();
+        refreshAllRowButtons();
+        notify("Download history cache cleared (MP3 files kept)");
+      } catch { notify("Failed to clear history cache", true); }
+    });
+
+    wrap.querySelector("#ds3-btn-save").addEventListener("click", async () => {
+      cur.quality = wrap.querySelector("#ds3-sel-quality").value;
+      cur.filenameFormat = wrap.querySelector("#ds3-sel-format").value;
+      cur.embedTags = cur.embedCover;
+      if (serverUp && pathInput.value.trim()) {
+        cur.saveDir = pathInput.value.trim();
+      }
+      const res = await pushSettingsToServer(cur);
+      if (res.ok) notify("Download settings saved");
+      else if (res.offline) notify("Saved locally (server offline — folder syncs once running)");
+      else notify("Saved locally; server sync error: " + res.error, true);
+      if (Spicetify.PopupModal && typeof Spicetify.PopupModal.hide === "function") {
+        Spicetify.PopupModal.hide();
+      }
+    });
+
+    if (Spicetify.PopupModal && typeof Spicetify.PopupModal.display === "function") {
+      Spicetify.PopupModal.display({
+        title: "Download Song — Settings",
+        content: wrap,
+        isLarge: true,
+      });
+    } else {
+      notify("Spicetify PopupModal unavailable", true);
+    }
+  }
+
+  function registerProfileMenu() {
+    if (window.__ds3ProfileMenu) return;
+    try {
+      if (Spicetify.Menu && Spicetify.Menu.Item) {
+        new Spicetify.Menu.Item(
+          "Download Settings",
+          false,
+          openSettingsModal,
+          ICON_SETTINGS
+        ).register();
+        window.__ds3ProfileMenu = true;
+      }
+    } catch (e) {
+      console.error("[download-song] profile menu registration failed", e);
+    }
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Row buttons & Collection page button
   // ───────────────────────────────────────────────────────────────────────────
   function rowUri(row) {
     const targets = [row.firstElementChild, row].filter(Boolean);
@@ -776,10 +1573,10 @@
       btn.classList.add("is-busy");
       btn.innerHTML = ICON_SPIN;
       btn.title = "Downloading...";
-    } else if (downloadedSet.has(id)) {
+    } else if (downloadedFiles.has(id)) {
       btn.classList.add("is-done");
       btn.innerHTML = ICON_CHECK;
-      btn.title = "Already in Local Files";
+      btn.title = "Downloaded (click for Open / Re-download)";
     } else {
       btn.innerHTML = ICON_DL;
       btn.title = "Download as MP3";
@@ -818,8 +1615,48 @@
     }
   }
 
+  function currentPageCollectionUri() {
+    const path = (Spicetify.Platform && Spicetify.Platform.History &&
+      Spicetify.Platform.History.location && Spicetify.Platform.History.location.pathname) || "";
+    const pl = /^\/playlist\/([A-Za-z0-9]{22})/.exec(path);
+    if (pl) return `spotify:playlist:${pl[1]}`;
+    const alb = /^\/album\/([A-Za-z0-9]{22})/.exec(path);
+    if (alb) return `spotify:album:${alb[1]}`;
+    return null;
+  }
+
+  function ensureCollectionActionButton() {
+    const uri = currentPageCollectionUri();
+    const actionBar = document.querySelector(".main-actionBar-ActionBarRow");
+    if (!uri || !actionBar) return;
+    const existing = actionBar.querySelector(".ds3-collection-btn");
+    if (existing && existing.dataset.dsUri === uri) return;
+    if (existing) existing.remove();
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ds3-collection-btn";
+    btn.dataset.dsUri = uri;
+    btn.innerHTML = ICON_DL;
+    btn.title = isPlaylistUri(uri)
+      ? "Download Playlist into its own folder"
+      : "Download Album into its own folder";
+    btn.addEventListener("click", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      enqueueCollection(uri);
+    });
+
+    const more = actionBar.querySelector('[data-testid="more-button"]');
+    if (more && more.parentElement === actionBar) {
+      actionBar.insertBefore(btn, more);
+    } else {
+      actionBar.appendChild(btn);
+    }
+  }
+
   const scanRows = debounce(() => {
     document.querySelectorAll('main [role="row"]').forEach(decorateRow);
+    ensureCollectionActionButton();
     if (!document.getElementById("ds3-player-btn")) addPlayerButton();
   }, 120);
 
@@ -827,7 +1664,7 @@
     if (!node) return false;
     const el = node.nodeType === 1 ? node : node.parentElement;
     if (!el || typeof el.closest !== "function") return false;
-    return Boolean(el.closest('[data-testid="playback-position"], .pu-mirror-pos, .ds3-row-btn, #ds3-player-btn'));
+    return Boolean(el.closest('[data-testid="playback-position"], .pu-mirror-pos, .ds3-row-btn, .ds3-collection-btn, #ds3-player-btn, #ds3-toasts'));
   }
 
   function startRowObserver() {
@@ -893,10 +1730,16 @@
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Context menu
+  // Clean Context Menu (1 action for tracks, 1 action for playlists/albums)
   // ───────────────────────────────────────────────────────────────────────────
   function onlyTracks(uris) {
-    return uris.length > 0 && uris.every(isTrackUri);
+    return Array.isArray(uris) && uris.length > 0 && uris.every(isTrackUri);
+  }
+  function isPlaylistSelection(uris) {
+    return Array.isArray(uris) && uris.length === 1 && isPlaylistUri(uris[0]);
+  }
+  function isAlbumSelection(uris) {
+    return Array.isArray(uris) && uris.length === 1 && isAlbumUri(uris[0]);
   }
 
   function registerContextMenu() {
@@ -910,36 +1753,17 @@
       ).register();
 
       new Spicetify.ContextMenu.Item(
-        "Download Song (re-download)",
-        (uris) => uris.slice(0, MAX_SELECTION).forEach(u => enqueue(u, true)),
-        onlyTracks,
-        CTX_REDL
+        "Download Playlist",
+        (uris) => { if (uris[0]) enqueueCollection(uris[0]); },
+        isPlaylistSelection,
+        CTX_DL
       ).register();
 
-      // Quality submenu (guarded - older Spicetify builds may not expose SubMenu).
-      if (Spicetify.ContextMenu.SubMenu) {
-        const items = Object.keys(QUALITY_LABELS).map(q =>
-          new Spicetify.ContextMenu.Item(
-            QUALITY_LABELS[q],
-            () => setQuality(q),
-            () => true,
-            CTX_QUALITY
-          )
-        );
-        new Spicetify.ContextMenu.SubMenu("Download quality", items, () => true).register();
-      }
-
       new Spicetify.ContextMenu.Item(
-        "Open Downloads Folder",
-        async () => {
-          try {
-            if (!serverUp) await refreshServerState();
-            if (!serverUp) { notify("Server offline - run install.bat once", true); return; }
-            await apiGet("/reveal", 4000);
-          } catch { notify("Could not open the downloads folder", true); }
-        },
-        () => true,
-        CTX_FOLDER
+        "Download Album",
+        (uris) => { if (uris[0]) enqueueCollection(uris[0]); },
+        isAlbumSelection,
+        CTX_DL
       ).register();
 
       window.__ds3ContextMenu = true;
@@ -954,6 +1778,7 @@
   function init() {
     injectStyles();
     registerContextMenu();
+    registerProfileMenu();
     addPlayerButton();
     startRowObserver();
 
@@ -967,8 +1792,9 @@
     (async () => {
       const up = await refreshServerState();
       if (up) {
-        ensureSetup();
-        loadHistory();
+        await ensureSetup();
+        await syncSettingsWithServer();
+        await loadHistory();
       } else if (!warnedServerDown) {
         warnedServerDown = true;
         notify('Download Song: run "install.bat" once to enable downloads');
@@ -981,8 +1807,9 @@
       const up = await refreshServerState();
       if (up && !wasUp) {
         warnedServerDown = false;
-        ensureSetup();
-        loadHistory();
+        await ensureSetup();
+        await syncSettingsWithServer();
+        await loadHistory();
       }
     }, 20000);
 
