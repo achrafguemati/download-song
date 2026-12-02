@@ -110,18 +110,28 @@ REM Wait (up to ~15s) until it answers - Python cold start varies.
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 20 -and -not $ok;$i++){ foreach($p in 7879..7883){ try{ $r=Invoke-RestMethod ('http://127.0.0.1:'+$p+'/ping') -TimeoutSec 1; if($r.app -eq 'download-song'){ $ok=$true; Write-Host ('Health     : OK on port '+$p); break } }catch{} }; if(-not $ok){ Start-Sleep -Milliseconds 700 } }; if(-not $ok){ Write-Host 'Health     : not responding yet (the extension reconnects automatically)' }"
 
 REM ------------------------------------------------------------
-REM 8. Spicetify extension
+REM 8. Spicetify extension (Marketplace by default, --manual for CLI install)
 REM ------------------------------------------------------------
+if exist "%LOCALAPPDATA%\spicetify\Extensions\download-song.js" (
+    del "%LOCALAPPDATA%\spicetify\Extensions\download-song.js" >nul 2>&1
+)
+
+if /i NOT "%~1"=="--manual" (
+    echo Extension  : helper ready ^(enable Download Song in Spicetify Marketplace^)
+    echo              ^(Run "install.bat --manual" instead for manual Spicetify install^)
+    goto :done
+)
+
 where spicetify >nul 2>&1
 if errorlevel 1 (
     echo Spicetify  : not found on PATH - install the extension manually
     goto :done
 )
 
-set "EXTDIR=%LOCALAPPDATA%\spicetify\Extensions"
+set "EXTDIR=%APPDATA%\spicetify\Extensions"
 if not exist "%EXTDIR%" mkdir "%EXTDIR%"
 copy /y "download-song.js" "%EXTDIR%\download-song.js" >nul
-echo Extension  : installed
+echo Extension  : installed manually to %EXTDIR%
 
 spicetify config extensions download-song.js >nul 2>&1
 spicetify apply >nul 2>&1

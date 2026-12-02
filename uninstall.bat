@@ -21,12 +21,13 @@ REM 3. Remove the login autostart.
 del "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\DownloadSong.lnk" >nul 2>&1
 echo Autostart  : removed
 
-REM 4. Remove the Spicetify extension.
+REM 4. Remove any manual Spicetify extension registration.
 where spicetify >nul 2>&1
 if not errorlevel 1 (
     spicetify config extensions download-song.js- >nul 2>&1
     spicetify apply >nul 2>&1
 )
+del "%APPDATA%\spicetify\Extensions\download-song.js" >nul 2>&1
 del "%LOCALAPPDATA%\spicetify\Extensions\download-song.js" >nul 2>&1
 echo Extension  : removed
 

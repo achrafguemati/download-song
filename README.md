@@ -14,33 +14,24 @@ A Spicetify extension that downloads any Spotify track as a real MP3 straight in
 - **Duplicate detection** — downloaded tracks show a checkmark; the toast offers **Re-download**.
 - **Zero-touch server** — starts hidden at login, restarts itself if it stops, and is discovered automatically on ports 7879–7883.
 
-## Installation via Spicetify Marketplace
+## Installation via Spicetify Marketplace (Recommended)
 
-1. Open **Marketplace** in Spotify → **Extensions**.
-2. Click **⋮ → Install from repository** and paste:
-   ```
-   https://github.com/achrafguemati/download-song
-   ```
-3. Install **Download Song**.
-4. Run **`install.bat`** once (see below) — this is what starts the local helper.
+1. Open **Marketplace** in Spotify → **Extensions** and search for **Download Song** (or add `https://github.com/achrafguemati/download-song`).
+2. Click **Install** — Marketplace lets you enable, disable, or uninstall the extension cleanly anytime.
+3. Run **`install.bat`** once (from this repo or a [GitHub release](https://github.com/achrafguemati/download-song/releases)) to set up the local helper (`ffmpeg`, `yt-dlp`, `song-server.py`) that converts and saves MP3s.
+   - `install.bat` configures only the background helper so Marketplace remains in full control of whether the extension is active in Spotify.
 
-## Installation (manual)
+## Installation (Manual without Marketplace)
 
-1. Copy `download-song.js` into your Spicetify `Extensions` folder and enable it:
+1. Double-click **`install.bat`** with `--manual` (`install.bat --manual`), or copy `download-song.js` into `%APPDATA%\spicetify\Extensions\` (Linux/macOS: `~/.config/spicetify/Extensions/`) and run:
 
    ```bat
-   copy download-song.js "%localappdata%\spicetify\Extensions\"
+   copy download-song.js "%appdata%\spicetify\Extensions\"
    spicetify config extensions download-song.js
    spicetify apply
    ```
-   > Linux/macOS: `~/.config/spicetify/Extensions/`
 
-2. Double-click **`install.bat`**. It:
-   - checks Python and installs **yt-dlp** if missing,
-   - installs **ffmpeg** via winget if it is missing,
-   - copies the server to `%LOCALAPPDATA%\DownloadSong`,
-   - enables a hidden auto-start watchdog at login,
-   - starts the server now and applies the Spicetify extension.
+2. `install.bat` automatically checks Python, installs **yt-dlp** and **ffmpeg** if missing, copies the helper server to `%LOCALAPPDATA%\DownloadSong`, enables the hidden login autostart watchdog, and starts the server.
 
 That's it — no window to keep open, no commands to run again.
 

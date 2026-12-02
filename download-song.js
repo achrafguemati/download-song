@@ -1,6 +1,6 @@
 // NAME: Download Song
 // AUTHOR: achrafguemati
-// VERSION: 2.1.0
+// VERSION: 2.2.0
 // DESCRIPTION: Download any Spotify track as a real MP3 into Local Files. Buttons on
 // search-result rows, a right-click context menu, and a player-bar button. Finds the
 // best YouTube match, then hands the videoId to a local helper that streams through
@@ -12,8 +12,9 @@
   const GUARD = "__downloadSongV3";
   if (window[GUARD]) return;
 
-  if (!Spicetify || !Spicetify.ContextMenu || !Spicetify.Player ||
-      !(Spicetify.Platform && Spicetify.Platform.GraphQLLoader)) {
+  const SpicetifyApi = window.Spicetify;
+  if (!SpicetifyApi || !SpicetifyApi.ContextMenu || !SpicetifyApi.Player ||
+      !(SpicetifyApi.Platform && SpicetifyApi.Platform.GraphQLLoader)) {
     setTimeout(DownloadSong, 200);
     return;
   }
@@ -21,7 +22,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.1.0";
+  const VERSION = "2.2.0";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const MAX_PARALLEL = 3;
@@ -819,17 +820,48 @@
 
   const scanRows = debounce(() => {
     document.querySelectorAll('main [role="row"]').forEach(decorateRow);
+    if (!document.getElementById("ds3-player-btn")) addPlayerButton();
   }, 120);
 
+  function isIgnoredMutationTarget(node) {
+    if (!node) return false;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || typeof el.closest !== "function") return false;
+    return Boolean(el.closest('[data-testid="playback-position"], .pu-mirror-pos, .ds3-row-btn, #ds3-player-btn'));
+  }
+
   function startRowObserver() {
-    new MutationObserver(() => { scanRows(); })
-      .observe(document.body, { childList: true, subtree: true });
+    new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (!isIgnoredMutationTarget(m.target)) {
+          scanRows();
+          return;
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
     [300, 900, 1800].forEach(t => setTimeout(scanRows, t));
   }
 
   // ───────────────────────────────────────────────────────────────────────────
   // Player bar button
   // ───────────────────────────────────────────────────────────────────────────
+  function getActiveTrackUri() {
+    if (document.body && document.body.classList.contains("pu-active-bar")) {
+      const puEl =
+        document.querySelector(".pu-mirror-left[data-pu-uri]") ||
+        document.querySelector(".pu-queue-nowplaying[data-pu-uri]") ||
+        document.querySelector('[data-pu-active-row="true"][data-pu-uri]');
+      const puUri = puEl && (puEl.dataset.puUri || puEl.getAttribute("data-pu-uri"));
+      if (isTrackUri(puUri)) return puUri;
+    }
+    return (
+      Spicetify.Player &&
+      Spicetify.Player.data &&
+      Spicetify.Player.data.item &&
+      Spicetify.Player.data.item.uri
+    ) || "";
+  }
+
   function updatePlayerDot() {
     const btn = document.getElementById("ds3-player-btn");
     if (!btn) return;
@@ -852,7 +884,7 @@
     btn.innerHTML = ICON_DL;
     btn.title = "Download current song as MP3";
     btn.addEventListener("click", () => {
-      const uri = Spicetify.Player && Spicetify.Player.data && Spicetify.Player.data.item && Spicetify.Player.data.item.uri;
+      const uri = getActiveTrackUri();
       if (!uri) { notify("Nothing is playing", true); return; }
       enqueue(uri);
     });
@@ -925,9 +957,12 @@
     addPlayerButton();
     startRowObserver();
 
-    new MutationObserver(() => {
-      if (!document.getElementById("ds3-player-btn")) addPlayerButton();
-    }).observe(document.body, { childList: true, subtree: false });
+    if (Spicetify.Player && typeof Spicetify.Player.addEventListener === "function") {
+      Spicetify.Player.addEventListener("songchange", () => {
+        if (!document.getElementById("ds3-player-btn")) addPlayerButton();
+        else updatePlayerDot();
+      });
+    }
 
     (async () => {
       const up = await refreshServerState();
@@ -957,7 +992,7 @@
     console.log(`[download-song] v${VERSION} loaded`);
   }
 
-  if (Spicetify.Ready && typeof Spicetify.Ready.then === "function") {
+  if (window.Spicetify && Spicetify.Ready && typeof Spicetify.Ready.then === "function") {
     Spicetify.Ready.then(init);
   } else {
     init();
