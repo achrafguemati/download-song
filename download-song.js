@@ -22,7 +22,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.0.0";
+  const VERSION = "2.0.2";
   const SERVER = "http://localhost:7879";
   const MAX_PARALLEL = 3;
   const POLL_MS = 700;
@@ -65,6 +65,7 @@
   let running = 0;
   let serverUp = false;
   let setupDone = false;
+  let setupNotified = false;
   let warnedServerDown = false;
   let serverTools = {};
 
@@ -264,7 +265,14 @@
 
   async function ensureSetup() {
     if (setupDone) return;
-    try { await apiGet("/setup", 4000); setupDone = true; } catch {}
+    try {
+      const d = await apiGet("/setup", 4000);
+      setupDone = true;
+      if (d && d.added && !setupNotified) {
+        setupNotified = true;
+        notify("Local Files folder registered — restart Spotify once to see downloaded songs");
+      }
+    } catch {}
   }
 
   async function startJob(params) {
@@ -793,8 +801,20 @@
       }
     });
 
+    // Keep the server-status dot honest: re-ping even while offline so it goes
+    // green as soon as the server starts, and pick up history at that moment.
+    setInterval(async () => {
+      const wasUp = serverUp;
+      const up = await pingServer();
+      if (up && !wasUp) {
+        warnedServerDown = false;
+        ensureSetup();
+        loadHistory();
+      }
+    }, 15000);
+
     // Periodic light refresh so "already downloaded" badges stay correct.
-    setInterval(() => { if (serverUp) loadHistory(); }, 45000);
+    setInterval(() => { if (serverUp) loadHistory(); }, 60000);
 
     window[GUARD] = true;
     console.log(`[download-song] v${VERSION} loaded`);

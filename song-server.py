@@ -143,42 +143,78 @@ def http_get_bytes(url, timeout=20, limit=None):
 # ─────────────────────────────────────────────────────────────────────────────
 # Local Files registration
 # ─────────────────────────────────────────────────────────────────────────────
+PREFS_LOCK = threading.Lock()
+
+
+def _norm_path(text):
+    return text.replace("\\\\", "/").replace("\\", "/").lower()
+
+
 def register_local_folder(folder):
+    """Register `folder` as a Spotify Local Files folder.
+
+    Returns (ok, added) where `added` is True only when this call wrote new
+    lines (so the UI can tell the user a restart is needed).
+
+    Spotify rewrites `prefs` on exit, so registration is re-applied on every
+    server start / `/setup` call. A lock prevents duplicate indices when the
+    extension and the startup banner race each other.
+    """
     if not SPOTIFY_PREFS or not os.path.exists(SPOTIFY_PREFS):
         log("  [prefs] Spotify prefs not found — Local Files auto-registration skipped.")
-        return False
-    try:
-        with open(SPOTIFY_PREFS, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
-    except Exception as e:
-        log(f"  [prefs] read failed: {e}")
-        return False
+        return False, False
 
-    norm = folder.replace("\\", "/").lower()
-    for line in content.splitlines():
-        if "local-files" in line and "path" in line and norm in line.replace("\\\\", "/").replace("\\", "/").lower():
-            log("  [prefs] Folder already registered.")
-            return True
+    with PREFS_LOCK:
+        try:
+            with open(SPOTIFY_PREFS, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read()
+        except Exception as e:
+            log(f"  [prefs] read failed: {e}")
+            return False, False
 
-    indices = [int(m) for m in re.findall(r"storage\.local-files\.folder\.(\d+)\.", content)]
-    idx = (max(indices) + 1) if indices else 0
-    fwd = folder.replace("\\", "/")
+        norm = _norm_path(folder)
+        lines = content.splitlines(keepends=True)
 
-    additions = [
-        f'storage.local-files.folder.{idx}.enabled=1\n',
-        f'storage.local-files.folder.{idx}.path="{fwd}"\n',
-    ]
-    if "storage.local-files.autoSyncEnabled" not in content:
-        additions.append("storage.local-files.autoSyncEnabled=1\n")
+        # Lines that describe this exact folder (any index).
+        matches = [
+            i for i, ln in enumerate(lines)
+            if "local-files.folder." in ln and "path=" in ln and norm in _norm_path(ln)
+        ]
 
-    try:
-        with open(SPOTIFY_PREFS, "a", encoding="utf-8") as f:
-            f.writelines(additions)
-        log(f"  [prefs] Registered '{folder}' (index {idx}). Restart Spotify if it doesn't appear.")
-        return True
-    except Exception as e:
-        log(f"  [prefs] write failed: {e}")
-        return False
+        if matches:
+            # Already registered — collapse accidental duplicates, keep the first.
+            if len(matches) > 1:
+                try:
+                    keep = matches[0]
+                    cleaned = [ln for i, ln in enumerate(lines) if i == keep or i not in matches]
+                    with open(SPOTIFY_PREFS, "w", encoding="utf-8") as f:
+                        f.writelines(cleaned)
+                    log("  [prefs] Folder already registered (deduplicated).")
+                except Exception as e:
+                    log(f"  [prefs] dedupe failed: {e}")
+            else:
+                log("  [prefs] Folder already registered.")
+            return True, False
+
+        indices = [int(m) for m in re.findall(r"storage\.local-files\.folder\.(\d+)\.", content)]
+        idx = (max(indices) + 1) if indices else 0
+        fwd = folder.replace("\\", "/")
+
+        additions = [
+            f'storage.local-files.folder.{idx}.enabled=1\n',
+            f'storage.local-files.folder.{idx}.path="{fwd}"\n',
+        ]
+        if "storage.local-files.autoSyncEnabled" not in content:
+            additions.append("storage.local-files.autoSyncEnabled=1\n")
+
+        try:
+            with open(SPOTIFY_PREFS, "a", encoding="utf-8") as f:
+                f.writelines(additions)
+            log(f"  [prefs] Registered '{folder}' (index {idx}). Restart Spotify once to see it.")
+            return True, True
+        except Exception as e:
+            log(f"  [prefs] write failed: {e}")
+            return False, False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -497,7 +533,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/ping":
             self.send_json(200, {
-                "ok": True, "version": "2.0.0", "saveDir": DOWNLOAD_DIR,
+                "ok": True, "version": "2.0.2", "saveDir": DOWNLOAD_DIR,
                 "ffmpeg": bool(FFMPEG), "ytdlp": YTDLP,
                 "cookies": os.path.exists(COOKIES_PATH),
             })
@@ -505,8 +541,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/setup":
             os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-            ok = register_local_folder(DOWNLOAD_DIR)
-            self.send_json(200, {"ok": ok, "saveDir": DOWNLOAD_DIR})
+            ok, added = register_local_folder(DOWNLOAD_DIR)
+            self.send_json(200, {"ok": ok, "registered": ok, "added": added,
+                                 "saveDir": DOWNLOAD_DIR})
             return
 
         if path == "/download":
