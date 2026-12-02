@@ -1,6 +1,6 @@
 // NAME: Download Song
 // AUTHOR: achrafguemati
-// VERSION: 2.3.0
+// VERSION: 2.3.1
 // DESCRIPTION: Download Spotify tracks, playlists, and albums as tagged MP3s into
 // Local Files. Clean single context-menu action, playlist subfolder support, interactive
 // popups with Open Song / Open Folder actions, and Download Settings in the Profile menu.
@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.3.0";
+  const VERSION = "2.3.1";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -159,6 +159,7 @@
       const res = await apiPost("/config", saved, 6000);
       if (res && res.config) {
         saveLocalSettings(res.config);
+        serverTools.saveDir = res.config.saveDir || settings.saveDir || serverTools.saveDir;
       }
       await loadHistory();
       return { ok: true, config: settings };
@@ -211,6 +212,23 @@
     const m = String(urlOrId).match(/(?:v=|\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{11})/);
     return m ? m[1] : null;
   }
+  function resolveCoverUrl(url) {
+    if (!url || typeof url !== "string") return "";
+    const trimmed = url.trim();
+    const sp = /^spotify:image:([A-Za-z0-9]+)$/.exec(trimmed);
+    if (sp) return "https://i.scdn.co/image/" + sp[1];
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    return "";
+  }
+  function pickLargestImage(arr) {
+    if (!Array.isArray(arr) || !arr.length) return "";
+    const sorted = [...arr].sort((a, b) => (Number(b && b.width) || 0) - (Number(a && a.width) || 0));
+    for (const item of sorted) {
+      const u = resolveCoverUrl(item && item.url);
+      if (u) return u;
+    }
+    return "";
+  }
   function debounce(fn, ms) {
     let t = null;
     return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
@@ -226,16 +244,22 @@
     s.textContent = `
       .ds3-row-btn {
         display: inline-flex; align-items: center; justify-content: center;
-        width: 28px; height: 28px; border: none; border-radius: 50%;
+        width: 0; min-width: 0; height: 24px; border: none; border-radius: 50%;
         background: transparent; color: var(--spice-subtext, #b3b3b3);
-        cursor: pointer; opacity: 0; flex-shrink: 0; margin-left: 4px; padding: 0;
-        transition: opacity .12s ease, color .12s ease, background .12s ease, transform .08s ease;
+        cursor: pointer; opacity: 0; flex: 0 0 auto; margin: 0; padding: 0;
+        overflow: hidden; pointer-events: none;
+        transition: width .14s ease, opacity .12s ease, margin .14s ease, color .12s ease, background .12s ease, transform .08s ease;
       }
-      [role="row"]:hover .ds3-row-btn, .ds3-row-btn.is-busy, .ds3-row-btn.is-done {
-        opacity: 1;
+      [role="row"]:hover .ds3-row-btn, .ds3-row-btn.is-busy {
+        width: 24px; min-width: 24px; margin-right: 4px; opacity: 1; pointer-events: auto;
       }
-      .ds3-row-btn:hover { color: var(--spice-button, #1ed760); background: rgba(30,215,96,.12); transform: scale(1.12); }
-      .ds3-row-btn:active { transform: scale(.95); }
+      main [role="row"][data-ds-uri]:hover .main-trackList-rowSectionEnd,
+      main [role="row"][data-ds-uri]:has(.ds3-row-btn.is-busy) .main-trackList-rowSectionEnd {
+        width: auto !important; min-width: max-content; gap: 4px;
+      }
+      main [role="row"][data-ds-uri] .main-trackList-duration { flex-shrink: 0; }
+      .ds3-row-btn:hover { color: var(--spice-button, #1ed760); background: rgba(30,215,96,.12); transform: scale(1.1); }
+      .ds3-row-btn:active { transform: scale(.94); }
       .ds3-row-btn.is-busy { color: var(--spice-button, #1ed760); pointer-events: none; }
       .ds3-row-btn.is-busy svg { animation: ds3-spin 1s linear infinite; }
       .ds3-row-btn.is-done { color: #1ed760; }
@@ -244,32 +268,36 @@
 
       #ds3-player-btn {
         position: relative; background: none; border: none; cursor: pointer;
-        color: var(--spice-subtext, #aaa); padding: 8px; display: flex;
-        align-items: center; justify-content: center; border-radius: 50%;
-        transition: color .15s, transform .1s;
+        color: var(--spice-subtext, #b3b3b3); width: 32px; height: 32px; padding: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        border-radius: 50%; flex-shrink: 0;
+        transition: color .15s, transform .1s, background .15s;
       }
-      #ds3-player-btn:hover { color: var(--spice-button, #1db954); transform: scale(1.08); }
-      #ds3-player-btn:active { transform: scale(.95); }
+      #ds3-player-btn:hover { color: var(--spice-text, #fff); background: rgba(255,255,255,.07); transform: scale(1.06); }
+      #ds3-player-btn.server-up:hover { color: var(--spice-button, #1ed760); }
+      #ds3-player-btn:active { transform: scale(.94); }
       #ds3-player-btn.is-busy svg { animation: ds3-spin 1s linear infinite; }
       #ds3-player-btn::after {
-        content: ""; position: absolute; top: 5px; right: 5px;
-        width: 6px; height: 6px; border-radius: 50%;
-        background: #b3261e; box-shadow: 0 0 0 2px var(--spice-player, #121212);
+        content: ""; position: absolute; bottom: 4px; right: 4px;
+        width: 5px; height: 5px; border-radius: 50%;
+        background: #b3261e; box-shadow: 0 0 0 1.5px var(--spice-player, #121212);
         transition: background .2s;
       }
       #ds3-player-btn.server-up::after { background: #1ed760; }
 
       .ds3-collection-btn {
-        display: inline-flex; align-items: center; justify-content: center;
-        width: 32px; height: 32px; border-radius: 50%;
-        border: 1px solid rgba(255,255,255,.18); background: transparent;
-        color: var(--spice-subtext, #b3b3b3); cursor: pointer; padding: 0;
+        display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+        height: 32px; padding: 0 12px; border-radius: 999px; flex-shrink: 0;
+        border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.04);
+        color: var(--spice-text, #eaeaea); font-size: 12px; font-weight: 700;
+        letter-spacing: .2px; cursor: pointer; margin: 0 6px;
         transition: color .15s, border-color .15s, transform .1s, background .15s;
       }
+      .ds3-collection-btn svg { width: 14px; height: 14px; color: #1ed760; flex-shrink: 0; }
       .ds3-collection-btn:hover {
-        color: #fff; border-color: #1ed760; background: rgba(30,215,96,.14); transform: scale(1.06);
+        color: #fff; border-color: #1ed760; background: rgba(30,215,96,.16); transform: scale(1.04);
       }
-      .ds3-collection-btn:active { transform: scale(.95); }
+      .ds3-collection-btn:active { transform: scale(.96); }
 
       /* Popups / Toasts */
       #ds3-toasts {
@@ -742,7 +770,7 @@
                  t.visualIdentity.squareCoverImage.image &&
                  t.visualIdentity.squareCoverImage.image.data &&
                  t.visualIdentity.squareCoverImage.image.data.sources) || [];
-    return (src[0] && src[0].url) || "";
+    return pickLargestImage(src);
   }
 
   function domMeta(uri) {
@@ -758,12 +786,13 @@
     return {
       name: (titleEl && titleEl.textContent || "").trim(),
       artists,
-      cover: (img && (img.currentSrc || img.src)) || "",
+      cover: resolveCoverUrl(img && (img.currentSrc || img.src)),
     };
   }
 
   async function getMetadata(uri) {
     const cached = metadataCache.get(uri) || {};
+    const cachedCover = resolveCoverUrl(cached.cover);
     const defs = Spicetify.GraphQL && Spicetify.GraphQL.Definitions;
     const loader = Spicetify.Platform && Spicetify.Platform.GraphQLLoader;
 
@@ -771,17 +800,21 @@
     if (cur && cur.uri === uri && cur.name) {
       const artists = (cur.artists || []).map(a => a && a.name).filter(Boolean);
       const durMs = (cur.duration && cur.duration.milliseconds) || cur.duration_ms || 0;
+      const curCover =
+        pickLargestImage(cur.album && cur.album.images) ||
+        resolveCoverUrl(cur.metadata && (cur.metadata.image_xlarge_url || cur.metadata.image_large_url || cur.metadata.image_url)) ||
+        cachedCover;
       const merged = {
         uri, name: cur.name, artists,
         album: (cur.album && cur.album.name) || cached.album || "",
-        cover: (cur.album && cur.album.images && cur.album.images[0] && cur.album.images[0].url) || cached.cover || "",
+        cover: curCover || "",
         durationMs: durMs || cached.durationMs || 0,
       };
       metadataCache.set(uri, merged);
-      return merged;
+      if (merged.cover) return merged;
     }
 
-    if (cached.name) return cached;
+    if (cached.name && cachedCover) return { ...cached, cover: cachedCover };
 
     if (defs && loader) {
       for (const name of TRACK_DEFS) {
@@ -800,7 +833,7 @@
             uri, name: t.name,
             artists: artists.length ? artists : cached.artists || [],
             album: (t.albumOfTrack && t.albumOfTrack.name) || cached.album || "",
-            cover: extractCover(t) || cached.cover || "",
+            cover: extractCover(t) || cachedCover || "",
             durationMs: Number(t.duration && t.duration.totalMilliseconds) || cached.durationMs || 0,
           };
           metadataCache.set(uri, merged);
@@ -814,7 +847,7 @@
         const res = await loader(defs.getTrackName, { uri });
         const t = res && res.data && (res.data.trackUnion || res.data.track);
         if (t && t.name) {
-          const merged = { uri, name: t.name, artists: cached.artists || [], album: cached.album || "", cover: cached.cover || "", durationMs: cached.durationMs || 0 };
+          const merged = { uri, name: t.name, artists: cached.artists || [], album: cached.album || "", cover: cachedCover || "", durationMs: cached.durationMs || 0 };
           metadataCache.set(uri, merged);
           return merged;
         }
@@ -823,12 +856,12 @@
 
     const dom = domMeta(uri);
     if (dom && dom.name) {
-      const merged = { uri, name: dom.name, artists: dom.artists, album: cached.album || "", cover: dom.cover || cached.cover || "", durationMs: cached.durationMs || 0 };
+      const merged = { uri, name: dom.name, artists: dom.artists, album: cached.album || "", cover: dom.cover || cachedCover || "", durationMs: cached.durationMs || 0 };
       metadataCache.set(uri, merged);
       return merged;
     }
 
-    return { uri, name: cached.name || "", artists: cached.artists || [], album: cached.album || "", cover: cached.cover || "", durationMs: cached.durationMs || 0 };
+    return { uri, name: cached.name || "", artists: cached.artists || [], album: cached.album || "", cover: cachedCover || "", durationMs: cached.durationMs || 0 };
   }
 
   function normalizePlaylistItem(it) {
@@ -842,8 +875,8 @@
       .filter(Boolean);
     const album = (t.album && t.album.name) || (t.albumOfTrack && t.albumOfTrack.name) || "";
     const cover =
-      (t.album && t.album.images && t.album.images[0] && t.album.images[0].url) ||
-      (t.images && t.images[0] && t.images[0].url) ||
+      pickLargestImage(t.album && t.album.images) ||
+      pickLargestImage(t.images) ||
       extractCover(t) || "";
     const durationMs = Number((t.duration && (t.duration.milliseconds || t.duration.totalMilliseconds)) || t.duration_ms || 0);
     if (name) {
@@ -867,7 +900,7 @@
             if (pl) {
               name = (pl.metadata && pl.metadata.name) || pl.name || "";
               const imgs = (pl.metadata && pl.metadata.images) || pl.images || [];
-              cover = (imgs[0] && imgs[0].url) || "";
+              cover = pickLargestImage(imgs);
               const rawItems = (pl.contents && pl.contents.items) || [];
               tracks = rawItems.map(normalizePlaylistItem).filter(Boolean);
             }
@@ -879,7 +912,7 @@
             ]);
             if (meta) {
               name = meta.name || name;
-              cover = (meta.images && meta.images[0] && meta.images[0].url) || cover;
+              cover = pickLargestImage(meta.images) || cover;
             }
             if (cont && Array.isArray(cont.items)) {
               tracks = cont.items.map(normalizePlaylistItem).filter(Boolean);
@@ -929,7 +962,7 @@
           const alb = await Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/albums/${albumId}`);
           if (alb) {
             name = alb.name || name;
-            cover = (alb.images && alb.images[0] && alb.images[0].url) || cover;
+            cover = pickLargestImage(alb.images) || cover;
             const items = (alb.tracks && alb.tracks.items) || [];
             tracks = items.map(t => {
               const turi = t && t.uri;
@@ -1098,9 +1131,10 @@
     const completed = batch.done + batch.skipped + batch.failed;
     const pct = batch.total ? Math.round((completed / batch.total) * 100) : 100;
     const finished = batch.cancelled || completed >= batch.total;
-    const targetFolder = batch.subfolder && serverTools.saveDir
-      ? `${serverTools.saveDir}\\${batch.subfolder}`
-      : (serverTools.saveDir || "");
+    const baseDir = settings.saveDir || serverTools.saveDir || "";
+    const targetFolder = batch.subfolder && baseDir
+      ? `${baseDir}\\${batch.subfolder}`
+      : baseDir;
 
     const actions = [];
     if (targetFolder) {
@@ -1465,6 +1499,8 @@
         if (res && !res.cancelled && res.path) {
           pathInput.value = res.path;
           cur.saveDir = res.path;
+          settings.saveDir = res.path;
+          serverTools.saveDir = res.path;
           await loadHistory();
           notify("Downloads folder updated");
         }
@@ -1637,7 +1673,7 @@
     btn.type = "button";
     btn.className = "ds3-collection-btn";
     btn.dataset.dsUri = uri;
-    btn.innerHTML = ICON_DL;
+    btn.innerHTML = `${ICON_DL}<span>MP3</span>`;
     btn.title = isPlaylistUri(uri)
       ? "Download Playlist into its own folder"
       : "Download Album into its own folder";
@@ -1647,8 +1683,8 @@
     });
 
     const more = actionBar.querySelector('[data-testid="more-button"]');
-    if (more && more.parentElement === actionBar) {
-      actionBar.insertBefore(btn, more);
+    if (more && more.parentElement) {
+      more.parentElement.insertBefore(btn, more);
     } else {
       actionBar.appendChild(btn);
     }

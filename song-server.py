@@ -68,7 +68,7 @@ if sys.stdout is None or sys.stderr is None:
 # Configuration
 # -----------------------------------------------------------------------------
 APP_ID = "download-song"
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 PORT_RANGE = [7879, 7880, 7881, 7882, 7883]
 
 HOME = os.path.expanduser("~")
@@ -763,7 +763,9 @@ def convert_to_mp3(src, dest_mp3, meta, cover_bytes=None, quality="v0", embed_ta
             with open(cover_tmp, "wb") as cf:
                 cf.write(cover_bytes)
             cmd += ["-i", cover_tmp, "-map", "0:a", "-map", "1:v",
-                    "-c:v", "mjpeg", "-id3v2_version", "3",
+                    "-c:v", "mjpeg", "-pix_fmt", "yuvj420p",
+                    "-disposition:v:0", "attached_pic",
+                    "-id3v2_version", "3",
                     "-metadata:s:v", "title=Album cover",
                     "-metadata:s:v", "comment=Cover (front)"]
         except Exception:
@@ -1019,6 +1021,45 @@ def build_filename(title, artist, fmt="artist-title", index=None):
     return safe_filename(stem)
 
 
+def resolve_cover_url(raw_url):
+    u = str(raw_url or "").strip()
+    m = re.match(r"^spotify:image:([A-Za-z0-9]+)$", u)
+    if m:
+        return "https://i.scdn.co/image/" + m.group(1)
+    if u.startswith("http://") or u.startswith("https://"):
+        return u
+    return ""
+
+
+def fetch_cover_bytes(cover_url, spotify_id="", video_id=""):
+    candidates = []
+    norm = resolve_cover_url(cover_url)
+    if norm:
+        candidates.append(norm)
+    if spotify_id:
+        try:
+            oe = http_get_json(
+                "https://open.spotify.com/oembed?url=https://open.spotify.com/track/%s"
+                % urllib.parse.quote(spotify_id),
+                timeout=8,
+            )
+            thumb = resolve_cover_url((oe or {}).get("thumbnail_url"))
+            if thumb and thumb not in candidates:
+                candidates.append(thumb)
+        except Exception:
+            pass
+    if video_id:
+        candidates.append("https://i.ytimg.com/vi/%s/hqdefault.jpg" % video_id)
+    for url in candidates:
+        try:
+            data = http_get_bytes(url, timeout=12, limit=3_500_000)
+            if data and len(data) > 500:
+                return data
+        except Exception:
+            continue
+    return None
+
+
 def _run_job_inner(job_id, params):
     cfg = load_config()
     video_id = params.get("videoId") or ""
@@ -1096,11 +1137,8 @@ def _run_job_inner(job_id, params):
         dest_mp3 = unique_dest(base_path)
 
     cover_bytes = None
-    if embed_cover and cover_url:
-        try:
-            cover_bytes = http_get_bytes(cover_url, timeout=12, limit=3_000_000)
-        except Exception:
-            cover_bytes = None
+    if embed_cover:
+        cover_bytes = fetch_cover_bytes(cover_url, spotify_id=spotify_id, video_id=video_id)
 
     set_job(job_id, status="downloading", progress=2, message="Resolving audio stream...")
     raw_base = os.path.join(tempfile.gettempdir(), "sdl_%s" % uuid.uuid4().hex)
@@ -1359,12 +1397,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/reveal":
             try:
-                req_file = params.get("file") or ""
-                req_dir = params.get("dir") or ""
+                req_file = os.path.normpath(params.get("file") or "") if params.get("file") else ""
+                req_dir = os.path.normpath(params.get("dir") or "") if params.get("dir") else ""
                 if req_file and os.path.isfile(req_file):
-                    real_file = os.path.realpath(req_file)
+                    real_file = os.path.normpath(os.path.realpath(req_file))
                     if sys.platform.startswith("win"):
-                        subprocess.Popen(["explorer.exe", "/select," + real_file])
+                        # Unquoted /select, + quoted path; Python's list arg quoting breaks Explorer's /select flag.
+                        subprocess.Popen('explorer.exe /select,"%s"' % real_file)
                     elif sys.platform == "darwin":
                         subprocess.Popen(["open", "-R", real_file])
                     else:
@@ -1373,9 +1412,10 @@ class Handler(BaseHTTPRequestHandler):
                     return
 
                 target_dir = req_dir if (req_dir and os.path.isdir(req_dir)) else dl_dir
+                target_dir = os.path.normpath(os.path.realpath(target_dir))
                 os.makedirs(target_dir, exist_ok=True)
                 if sys.platform.startswith("win"):
-                    os.startfile(target_dir)  # noqa
+                    subprocess.Popen('explorer.exe "%s"' % target_dir)
                 elif sys.platform == "darwin":
                     subprocess.Popen(["open", target_dir])
                 else:
