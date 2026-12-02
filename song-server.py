@@ -68,7 +68,7 @@ if sys.stdout is None or sys.stderr is None:
 # Configuration
 # -----------------------------------------------------------------------------
 APP_ID = "download-song"
-VERSION = "2.3.1"
+VERSION = "2.3.2"
 PORT_RANGE = [7879, 7880, 7881, 7882, 7883]
 
 HOME = os.path.expanduser("~")

@@ -1,6 +1,6 @@
 // NAME: Download Song
 // AUTHOR: achrafguemati
-// VERSION: 2.3.1
+// VERSION: 2.3.2
 // DESCRIPTION: Download Spotify tracks, playlists, and albums as tagged MP3s into
 // Local Files. Clean single context-menu action, playlist subfolder support, interactive
 // popups with Open Song / Open Folder actions, and Download Settings in the Profile menu.
@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.3.1";
+  const VERSION = "2.3.2";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -290,7 +290,7 @@
         height: 32px; padding: 0 12px; border-radius: 999px; flex-shrink: 0;
         border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.04);
         color: var(--spice-text, #eaeaea); font-size: 12px; font-weight: 700;
-        letter-spacing: .2px; cursor: pointer; margin: 0 6px;
+        letter-spacing: .2px; cursor: pointer;
         transition: color .15s, border-color .15s, transform .1s, background .15s;
       }
       .ds3-collection-btn svg { width: 14px; height: 14px; color: #1ed760; flex-shrink: 0; }
@@ -1682,9 +1682,9 @@
       enqueueCollection(uri);
     });
 
-    const more = actionBar.querySelector('[data-testid="more-button"]');
+    const more = actionBar.querySelector('[data-testid="more-button"], button[aria-label*="More options" i], button[aria-haspopup="menu"]');
     if (more && more.parentElement) {
-      more.parentElement.insertBefore(btn, more);
+      more.parentElement.insertBefore(btn, more.nextSibling);
     } else {
       actionBar.appendChild(btn);
     }
