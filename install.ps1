@@ -1,4 +1,4 @@
-﻿# Download Song - one-time helper setup.
+# Download Song - one-time helper setup.
 #
 # One-line install (PowerShell):
 #   irm https://raw.githubusercontent.com/achrafguemati/download-song/main/install.ps1 | iex
@@ -8,14 +8,27 @@
 #   -Yes         Accept every "install this?" prompt automatically.
 #   -Manual      Also copy the extension into Spicetify and apply it (no Marketplace).
 #   -NoLaunch    Do not start Spotify at the end.
+#
+# Deliberately no param() block: `irm ... | iex` cannot parse one, so flags are
+# read from $args (for `-File install.ps1 -Manual`) and from DS_* variables.
 
-[CmdletBinding()]
-param(
-    [switch]$CheckOnly,
-    [switch]$Yes,
-    [switch]$Manual,
-    [switch]$NoLaunch
-)
+$CheckOnly = $false
+$Yes = $false
+$Manual = $false
+$NoLaunch = $false
+
+foreach ($arg in $args) {
+    switch -Regex ([string]$arg) {
+        '^-{0,2}(checkonly|check)$' { $CheckOnly = $true; continue }
+        '^-{0,2}(yes|y)$'          { $Yes = $true; continue }
+        '^-{0,2}(manual|m)$'       { $Manual = $true; continue }
+        '^-{0,2}(nolaunch)$'       { $NoLaunch = $true; continue }
+    }
+}
+if ($env:DS_CHECKONLY -eq '1') { $CheckOnly = $true }
+if ($env:DS_YES -eq '1') { $Yes = $true }
+if ($env:DS_MANUAL -eq '1') { $Manual = $true }
+if ($env:DS_NOLAUNCH -eq '1') { $NoLaunch = $true }
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
