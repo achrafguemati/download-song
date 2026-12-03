@@ -777,7 +777,7 @@
           <div class="ds3-dot" id="ds3-setup-dot"></div>
           <div>
             <div class="ds3-status-title" id="ds3-setup-state">Waiting for the helper…</div>
-            <div class="ds3-status-sub" id="ds3-setup-state-sub">Still installing — this usually takes 10–40 seconds.</div>
+            <div class="ds3-status-sub" id="ds3-setup-state-sub">Not connected yet — follow the steps above.</div>
           </div>
         </div>
         <div class="ds3-chips" id="ds3-setup-chips"></div>
