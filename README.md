@@ -11,12 +11,24 @@ A Spicetify extension that downloads any Spotify track as a real MP3 straight in
 - **Duplicate detection** — downloaded tracks show a checkmark; the toast offers **Re-download**.
 - **Zero-touch server** — starts hidden at login, restarts itself if it stops, and is discovered automatically on ports 7879–7883.
 
+## Quick setup (one line)
+
+Already installed the extension from Marketplace? Set up the local helper (only once) with:
+
+```powershell
+irm https://raw.githubusercontent.com/achrafguemati/download-song/main/install.ps1 | iex
+```
+
+It detects what is missing and asks before installing anything: **Python 3**, **ffmpeg**, **yt-dlp**, then downloads the helper, enables the hidden login autostart, starts it, and waits until it answers. Takes about 30 seconds on a fresh PC.
+
+If the helper is not running, the extension shows a **Set Up** button. It offers a one-click **Download setup** file you can double-click, plus the PowerShell command for anyone who prefers a terminal. Leave the setup window open — it detects the helper automatically and starts your pending download the moment it is ready.
+
 ## Installation via Spicetify Marketplace (Recommended)
 
 1. Open **Marketplace** in Spotify → **Extensions** and search for **Download Song** (or add `https://github.com/achrafguemati/download-song`).
 2. Click **Install** — Marketplace lets you enable, disable, or uninstall the extension cleanly anytime.
-3. Run **`install.bat`** once (from this repo or a [GitHub release](https://github.com/achrafguemati/download-song/releases)) to set up the local helper (`ffmpeg`, `yt-dlp`, `song-server.py`) that converts and saves MP3s.
-   - `install.bat` configures only the background helper so Marketplace remains in full control of whether the extension is active in Spotify.
+3. Run the one-line setup above (or double-click **`install.bat`** from this repo / a [GitHub release](https://github.com/achrafguemati/download-song/releases)) to set up the local helper (`ffmpeg`, `yt-dlp`, `song-server.py`) that converts and saves MP3s.
+   - The helper setup leaves the extension itself under Marketplace control, so enable/disable/uninstall keeps working.
 
 ## Installation (Manual without Marketplace)
 
@@ -28,7 +40,7 @@ A Spicetify extension that downloads any Spotify track as a real MP3 straight in
    spicetify apply
    ```
 
-2. `install.bat` automatically checks Python, installs **yt-dlp** and **ffmpeg** if missing, copies the helper server to `%LOCALAPPDATA%\DownloadSong`, enables the hidden login autostart watchdog, and starts the server.
+2. `install.bat` (or the one-line `install.ps1`) checks Python, **yt-dlp** and **ffmpeg**, installing only what is missing (winget, with portable Python and portable ffmpeg fallbacks for locked-down PCs), copies the helper server to `%LOCALAPPDATA%\DownloadSong`, enables the hidden login autostart watchdog, and starts the server.
 
 That's it — no window to keep open, no commands to run again.
 
@@ -92,8 +104,8 @@ Download quality is stored per user and selectable from the right-click menu.
 
 | Problem | Fix |
 |---|---|
-| **"Server offline"** | Run `install.bat` once. Check `%LOCALAPPDATA%\DownloadSong\server.log`. |
-| **"ffmpeg missing"** | `winget install Gyan.FFmpeg`, then restart the PC or run `install.bat` again. |
+| **"Helper not set up yet"** | Click **Set Up** in the extension (or run the one-line setup), then leave the setup window open — it connects automatically. Check `%LOCALAPPDATA%\DownloadSong\server.log`. |
+| **"ffmpeg missing"** | Click **Set Up**; the installer adds a portable ffmpeg with no admin rights, or run `winget install Gyan.FFmpeg`. |
 | **Song saved but not in Spotify** | Restart Spotify once — Local Files reads the folder list at startup. |
 | **"All sources failed"** | Wait a minute and press **Retry**; dead Invidious instances are skipped automatically. |
 | **Buttons missing on rows** | Scroll the list or press `Ctrl+R`; buttons appear on hover. |

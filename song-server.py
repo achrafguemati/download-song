@@ -68,7 +68,7 @@ if sys.stdout is None or sys.stderr is None:
 # Configuration
 # -----------------------------------------------------------------------------
 APP_ID = "download-song"
-VERSION = "2.3.5"
+VERSION = "2.4.0"
 PORT_RANGE = [7879, 7880, 7881, 7882, 7883]
 
 HOME = os.path.expanduser("~")
@@ -195,6 +195,8 @@ def find_ffmpeg():
         return exe
     candidates = [
         os.path.join(HOME, "AppData", "Local", "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
+        os.path.join(HOME, "AppData", "Local", "DownloadSong", "ffmpeg", "bin", "ffmpeg.exe"),
+        os.path.join(HERE, "ffmpeg", "bin", "ffmpeg.exe"),
         r"C:\ffmpeg\bin\ffmpeg.exe",
         r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
         "/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg",

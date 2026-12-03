@@ -1,11 +1,11 @@
 [
   {
     "name": "Download Song",
-    "description": "Download any Spotify track, playlist, or album as a real tagged MP3 into Local Files. Clean single context menu, playlist folders, Open Song / Open Folder popups, and Profile Download Settings.",
+    "description": "Download any Spotify track, playlist, or album as a real tagged MP3 into Local Files. Guided one-click helper setup, clean context menu, playlist folders, Open Song / Open Folder popups, and Profile Download Settings.",
     "preview": "preview.png",
     "main": "download-song.js",
     "readme": "README.md",
-    "branch": "v2.3.4",
+    "branch": "main",
     "authors": [
       {
         "name": "achrafguemati",

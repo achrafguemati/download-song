@@ -7,37 +7,46 @@ cd /d "%~dp0"
 echo ============================================================
 echo   Download Song - server (visible debug mode)
 echo ============================================================
-echo   For normal use you do NOT need this file:
-echo   install.bat starts the server automatically at login.
+echo   For normal use you do NOT need this window.
+echo   install.bat sets up the helper and starts it automatically.
 echo.
 
-where python >nul 2>&1
-if errorlevel 1 (
-    echo ERROR: Python not found on PATH.
-    echo Install Python 3 from https://python.org  ^(tick "Add to PATH"^).
+set "SERVER=%~dp0song-server.py"
+if not exist "%SERVER%" set "SERVER=%LOCALAPPDATA%\DownloadSong\song-server.py"
+if not exist "%SERVER%" (
+    echo ERROR: song-server.py was not found.
+    echo Run install.bat once to set up the helper.
+    echo.
     pause
     exit /b 1
 )
 
-python -m yt_dlp --version >nul 2>&1
-if errorlevel 1 (
-    echo yt-dlp not found - installing optional fallback...
-    python -m pip install --upgrade --quiet yt-dlp
+set "PY="
+if exist "%LOCALAPPDATA%\DownloadSong\python\python.exe" set "PY=%LOCALAPPDATA%\DownloadSong\python\python.exe"
+if not defined PY (
+    where python >nul 2>&1 && set "PY=python"
+)
+if not defined PY (
+    where py >nul 2>&1 && set "PY=py -3"
+)
+if not defined PY (
+    echo ERROR: Python was not found.
+    echo Run install.bat once - it can install a portable Python for you.
+    echo.
+    pause
+    exit /b 1
 )
 
 where ffmpeg >nul 2>&1
-if errorlevel 1 (
+if errorlevel 1 if not exist "%LOCALAPPDATA%\DownloadSong\ffmpeg\bin\ffmpeg.exe" (
+    echo WARNING: ffmpeg was not found. MP3 conversion will fail.
+    echo Run install.bat again, or: winget install Gyan.FFmpeg
     echo.
-    echo WARNING: ffmpeg was not found on PATH.
-    echo MP3 conversion needs ffmpeg:
-    echo     winget install Gyan.FFmpeg
-    echo then reopen this window.
-    echo.
-    pause
 )
 
+echo Starting the helper in this window. Close it to stop the server.
 echo.
-python song-server.py
+%PY% "%SERVER%"
 
 echo.
 echo Server stopped.

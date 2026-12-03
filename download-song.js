@@ -1,9 +1,9 @@
 // NAME: Download Song
 // AUTHOR: achrafguemati
-// VERSION: 2.3.4
+// VERSION: 2.4.0
 // DESCRIPTION: Download Spotify tracks, playlists, and albums as tagged MP3s into
-// Local Files. Clean single context-menu action, playlist subfolder support, interactive
-// popups with Open Song / Open Folder actions, and Download Settings in the Profile menu.
+// Local Files. One-click helper setup, clean context menu, playlist subfolders,
+// interactive popups with Open Song / Open Folder actions, and Download Settings.
 
 (function DownloadSong() {
   "use strict";
@@ -21,12 +21,16 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.3.4";
+  const VERSION = "2.4.0";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
   const JOB_TIMEOUT_MS = 8 * 60 * 1000;
   const MAX_SELECTION = 50;
+
+  const REPO_RAW = "https://raw.githubusercontent.com/achrafguemati/download-song/main";
+  const SETUP_COMMAND = "irm " + REPO_RAW + "/install.ps1 | iex";
+  const SETUP_POLL_MS = 1500;
 
   const SETTINGS_KEY = "download-song:settings:v1";
   const LEGACY_QUALITY_KEY = "download-song:quality";
@@ -232,6 +236,54 @@
   function debounce(fn, ms) {
     let t = null;
     return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-1000px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch { return false; }
+  }
+
+  async function downloadRemote(url, filename) {
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      let bytes = await res.arrayBuffer();
+      // GitHub serves text blobs with LF; Windows batch files are safest with CRLF.
+      if (/\.(bat|cmd)$/i.test(filename)) {
+        const text = new TextDecoder("utf-8").decode(bytes).replace(/\r?\n/g, "\r\n");
+        bytes = new TextEncoder().encode(text);
+      }
+      const blob = new Blob([bytes], { type: "application/octet-stream" });
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(href); a.remove(); }, 2500);
+      return true;
+    } catch (e) {
+      console.error("[download-song] download failed", e);
+      return false;
+    }
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -449,6 +501,62 @@
         padding-top: 6px; border-top: 1px solid rgba(255,255,255,.08);
       }
       .ds3-foot-left { display: flex; gap: 8px; flex-wrap: wrap; }
+
+      /* One-time setup */
+      .ds3-toast-ic.is-warn { color: #f5c451; }
+      .ds3-toast.is-warn .ds3-toast-fill { background: #f5c451; }
+      .ds3-setup { gap: 14px; }
+      .ds3-setup-hero {
+        display: flex; align-items: center; gap: 14px; padding: 14px 16px;
+        border-radius: 12px; border: 1px solid rgba(30,215,96,.25);
+        background: linear-gradient(135deg, rgba(30,215,96,.13), rgba(30,215,96,.03));
+      }
+      .ds3-setup-badge {
+        width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0;
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(30,215,96,.16); color: #1ed760;
+      }
+      .ds3-setup-badge svg { width: 22px; height: 22px; }
+      .ds3-setup-title { font-size: 16px; font-weight: 800; letter-spacing: .1px; }
+      .ds3-setup-sub { font-size: 12px; line-height: 1.5; color: var(--spice-subtext, #a7a7a7); margin-top: 3px; max-width: 58ch; }
+      .ds3-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 11px; }
+      .ds3-steps li { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.35; }
+      .ds3-steps code, .ds3-hint code, .ds3-setup-note code {
+        font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+        background: rgba(255,255,255,.1); padding: 1px 5px; border-radius: 4px; color: #d6ffe2;
+      }
+      .ds3-setup-note {
+        font-size: 12.5px; line-height: 1.6; color: var(--spice-subtext, #a7a7a7);
+        padding: 12px 14px; border-radius: 10px;
+        background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09);
+      }
+      .ds3-step-n {
+        width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0; margin-top: 1px;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: rgba(255,255,255,.1); color: #fff; font-size: 11px; font-weight: 800;
+      }
+      .ds3-cmd-box {
+        display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+        border-radius: 10px; background: #0c0c0c; border: 1px solid rgba(255,255,255,.14);
+      }
+      .ds3-cmd-label {
+        flex-shrink: 0; font-size: 10px; font-weight: 800; letter-spacing: .08em;
+        text-transform: uppercase; color: #6fbf87;
+      }
+      .ds3-setup-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+      .ds3-setup-actions .ds3-btn { height: 38px; padding: 0 18px; }
+      .ds3-cmd-box code {
+        flex: 1; min-width: 0; font-family: ui-monospace, Consolas, monospace;
+        font-size: 11.5px; line-height: 1.5; color: #c9f7d7; word-break: break-all;
+        user-select: all;
+      }
+      .ds3-setup-status {
+        display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+        border-radius: 10px; background: rgba(255,255,255,.05);
+        border: 1px solid rgba(255,255,255,.09);
+      }
+      .ds3-setup-status .ds3-status-left { flex: 1; }
+      .ds3-setup-status.is-up { border-color: rgba(30,215,96,.4); background: rgba(30,215,96,.08); }
     `;
     document.head.appendChild(s);
   }
@@ -536,10 +644,12 @@
     const ic = el.querySelector(".ds3-toast-ic");
     ic.classList.toggle("is-busy", !!opts.busy);
     ic.classList.toggle("is-error", !!opts.error);
-    ic.innerHTML = opts.error ? ICON_ERR : (opts.busy ? ICON_SPIN : ICON_CHECK);
+    ic.classList.toggle("is-warn", !!opts.warn);
+    ic.innerHTML = (opts.error || opts.warn) ? ICON_ERR : (opts.busy ? ICON_SPIN : ICON_CHECK);
 
     el.classList.toggle("is-busy", !!opts.busy);
     el.classList.toggle("is-error", !!opts.error);
+    el.classList.toggle("is-warn", !!opts.warn);
     el.classList.toggle("is-done", !!opts.done);
 
     const fill = el.querySelector(".ds3-toast-fill");
@@ -583,6 +693,214 @@
       el.style.transform = "translateY(8px)";
       setTimeout(() => el.remove(), 220);
     }
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // One-time helper setup (guided, auto-detects when the helper comes online)
+  // ───────────────────────────────────────────────────────────────────────────
+  let setupPollTimer = null;
+
+  function showSetupToast(opts = {}) {
+    showToast(
+      "setup",
+      "Download Song needs a one-time setup",
+      "Local helper install — about 30 seconds",
+      {
+        warn: true,
+        progress: 0,
+        autoHide: 18000,
+        actions: [
+          { label: "Set Up", primary: true, closeToast: true, onClick: () => openSetupModal(opts) },
+          { label: "Settings", closeToast: true, onClick: () => openSettingsModal() },
+        ],
+      }
+    );
+  }
+
+  async function openSetupModal(opts = {}) {
+    const after = typeof opts.after === "function" ? opts.after : null;
+    await refreshServerState();
+    if (serverUp) {
+      notify("Download Song helper is already running");
+      if (after) { try { after(); } catch {} }
+      return;
+    }
+
+    if (setupPollTimer) { clearInterval(setupPollTimer); setupPollTimer = null; }
+
+    const wrap = document.createElement("div");
+    wrap.className = "ds3-modal ds3-setup";
+
+    const isWindows = /win/i.test(
+      (navigator.userAgentData && navigator.userAgentData.platform) ||
+      navigator.platform ||
+      navigator.userAgent ||
+      ""
+    );
+
+    const setupBody = isWindows
+      ? `
+      <ol class="ds3-steps">
+        <li><span class="ds3-step-n">1</span><div><b>Download the setup file</b><div class="ds3-hint">A tiny installer that checks Python, ffmpeg and yt-dlp, and only installs what is missing — with a yes/no prompt each time.</div></div></li>
+        <li><span class="ds3-step-n">2</span><div><b>Open it from your Downloads folder</b><div class="ds3-hint">Double-click <code>install.bat</code> and let the window finish. If Windows asks, choose Run.</div></div></li>
+        <li><span class="ds3-step-n">3</span><div><b>Leave this window open</b><div class="ds3-hint">It detects the helper automatically and starts your download for you.</div></div></li>
+      </ol>
+
+      <div class="ds3-setup-actions">
+        <button type="button" class="ds3-btn primary" id="ds3-setup-download">Download setup</button>
+        <button type="button" class="ds3-btn" id="ds3-setup-copy">Copy PowerShell command</button>
+      </div>
+
+      <div class="ds3-cmd-box">
+        <span class="ds3-cmd-label">PowerShell</span>
+        <code>${escapeHtml(SETUP_COMMAND)}</code>
+      </div>`
+      : `
+      <div class="ds3-setup-note">
+        Automatic setup is available on Windows. On macOS or Linux, install <b>Python 3</b>, <b>ffmpeg</b> and <b>yt-dlp</b>, then run
+        <code>python3 song-server.py</code> from the project folder. This window detects the helper automatically.
+      </div>`;
+
+    wrap.innerHTML = `
+      <div class="ds3-setup-hero">
+        <div class="ds3-setup-badge">${ICON_DL}</div>
+        <div>
+          <div class="ds3-setup-title">One-time setup</div>
+          <div class="ds3-setup-sub">A small local helper converts your tracks to MP3. It installs only what is missing, runs hidden, and keeps itself alive afterwards.</div>
+        </div>
+      </div>
+
+      ${setupBody}
+
+      <div class="ds3-setup-status" id="ds3-setup-status">
+        <div class="ds3-status-left">
+          <div class="ds3-dot" id="ds3-setup-dot"></div>
+          <div>
+            <div class="ds3-status-title" id="ds3-setup-state">Waiting for the helper…</div>
+            <div class="ds3-status-sub" id="ds3-setup-state-sub">Still installing — this usually takes 10–40 seconds.</div>
+          </div>
+        </div>
+        <div class="ds3-chips" id="ds3-setup-chips"></div>
+      </div>
+
+      <div class="ds3-modal-foot">
+        <div class="ds3-foot-left">
+          <button type="button" class="ds3-btn" id="ds3-setup-check">Check now</button>
+        </div>
+        <button type="button" class="ds3-btn" id="ds3-setup-close">Close</button>
+      </div>
+    `;
+
+    const card = wrap.querySelector("#ds3-setup-status");
+    const dot = wrap.querySelector("#ds3-setup-dot");
+    const stateTitle = wrap.querySelector("#ds3-setup-state");
+    const stateSub = wrap.querySelector("#ds3-setup-state-sub");
+    const chips = wrap.querySelector("#ds3-setup-chips");
+
+    const stopPolling = () => {
+      if (setupPollTimer) { clearInterval(setupPollTimer); setupPollTimer = null; }
+    };
+
+    const startedAt = Date.now();
+    let finishing = false;
+
+    const finish = async () => {
+      if (finishing) return;
+      finishing = true;
+      stopPolling();
+      card.classList.add("is-up");
+      dot.classList.add("up");
+      stateTitle.textContent = `Helper connected (port ${serverPort})`;
+      stateSub.textContent = after ? "Ready — starting your download…" : "Ready — downloads are enabled.";
+      chips.innerHTML = `<span class="ds3-chip ok">v${escapeHtml(serverTools.version || VERSION)}</span>`;
+      try { await ensureSetup(); } catch {}
+      try { await syncSettingsWithServer(); } catch {}
+      try { await loadHistory(); } catch {}
+      setTimeout(() => {
+        const stillOpen = document.body.contains(wrap);
+        if (stillOpen && Spicetify.PopupModal && typeof Spicetify.PopupModal.hide === "function") {
+          Spicetify.PopupModal.hide();
+        }
+        if (after) {
+          if (stillOpen) { try { after(); } catch (e) { console.error("[download-song]", e); } }
+          else { notify("Helper connected — click download again"); }
+        } else if (stillOpen) {
+          notify("Download Song is ready");
+        }
+      }, 900);
+    };
+
+    const tick = async () => {
+      if (finishing) return;
+      // Stop cleanly if the modal was closed by Spotify (X / Escape / backdrop).
+      if (!document.body.contains(wrap)) { stopPolling(); return; }
+      const up = await refreshServerState();
+      if (finishing) return;
+      if (!document.body.contains(wrap)) { stopPolling(); return; }
+      if (up) { await finish(); return; }
+      const secs = Math.round((Date.now() - startedAt) / 1000);
+      if (secs >= 3) {
+        stateSub.textContent = secs < 45
+          ? `Still waiting (${secs}s) — the command window may still be installing ffmpeg…`
+          : `Still waiting (${secs}s). Check the command window for errors, then press Check now.`;
+      }
+    };
+
+    const copyBtn = wrap.querySelector("#ds3-setup-copy");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        const ok = await copyText(SETUP_COMMAND);
+        btn.textContent = ok ? "Copied - paste in PowerShell" : "Select the command below";
+        setTimeout(() => { btn.textContent = "Copy PowerShell command"; }, 2400);
+      });
+    }
+
+    wrap.querySelector("#ds3-setup-check").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Checking…";
+      await tick();
+      btn.disabled = false;
+      btn.textContent = "Check now";
+    });
+
+    const downloadBtn = wrap.querySelector("#ds3-setup-download");
+    if (downloadBtn) {
+      downloadBtn.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = "Downloading…";
+        const ok = await downloadRemote(REPO_RAW + "/install.bat", "install.bat");
+        btn.textContent = ok ? "Downloaded - open install.bat" : "Download failed";
+        stateSub.textContent = ok
+          ? "Open install.bat from your Downloads folder, then leave this window open."
+          : "Download failed. Use the PowerShell command above instead.";
+        setTimeout(() => { btn.disabled = false; btn.textContent = "Download setup"; }, 4000);
+      });
+    }
+
+    wrap.querySelector("#ds3-setup-close").addEventListener("click", () => {
+      finishing = true;
+      stopPolling();
+      if (Spicetify.PopupModal && typeof Spicetify.PopupModal.hide === "function") {
+        Spicetify.PopupModal.hide();
+      }
+    });
+
+    if (Spicetify.PopupModal && typeof Spicetify.PopupModal.display === "function") {
+      Spicetify.PopupModal.display({
+        title: "Download Song — Setup",
+        content: wrap,
+        isLarge: true,
+      });
+    } else {
+      notify("Spicetify PopupModal unavailable", true);
+      return;
+    }
+
+    setupPollTimer = setInterval(tick, SETUP_POLL_MS);
+    setTimeout(tick, 500);
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -677,7 +995,7 @@
   async function openLocalFile(filePath) {
     try {
       if (!serverUp) await refreshServerState();
-      if (!serverUp) { notify('Server offline - run "install.bat" once', true); return; }
+      if (!serverUp) { showSetupToast({ after: () => openLocalFile(filePath) }); return; }
       await apiGet("/open-file?file=" + encodeURIComponent(filePath), 4000);
     } catch { notify("Could not open downloaded song", true); }
   }
@@ -685,7 +1003,7 @@
   async function revealInFolder(opts = {}) {
     try {
       if (!serverUp) await refreshServerState();
-      if (!serverUp) { notify('Server offline - run "install.bat" once', true); return; }
+      if (!serverUp) { showSetupToast({ after: () => revealInFolder(opts) }); return; }
       const qs = [];
       if (opts.file) qs.push("file=" + encodeURIComponent(opts.file));
       if (opts.dir) qs.push("dir=" + encodeURIComponent(opts.dir));
@@ -1095,7 +1413,7 @@
   }
   function friendlyError(err) {
     const msg = String((err && err.message) || err || "Unknown error");
-    if (msg === "SERVER_OFFLINE") return 'Server offline - run "install.bat" once';
+    if (msg === "SERVER_OFFLINE") return "Helper server is not running — click Set Up";
     if (/ffmpeg/i.test(msg)) return "ffmpeg missing - winget install Gyan.FFmpeg";
     if (/timed out/i.test(msg)) return "Timed out - check your connection and retry";
     if (/All download methods failed/i.test(msg)) return "All sources failed - retry in a moment";
@@ -1364,7 +1682,11 @@
           error: true, cover: cached.cover || "", autoHide: 10000,
           actions: [
             { label: "Retry", primary: true, closeToast: true, onClick: () => enqueue(uri, true) },
-            serverUp ? null : { label: "Settings", onClick: () => openSettingsModal() },
+            serverUp ? null : {
+              label: "Set Up",
+              closeToast: true,
+              onClick: () => openSetupModal({ after: () => enqueue(uri, true) }),
+            },
           ],
         });
         notify("Download failed: " + msg, true);
@@ -1387,7 +1709,7 @@
     wrap.className = "ds3-modal";
 
     const cur = { ...settings };
-    const saveDirDisplay = cur.saveDir || serverTools.saveDir || "Music\\Spotify Downloads (run install.bat)";
+    const saveDirDisplay = cur.saveDir || serverTools.saveDir || "Music\\Spotify Downloads";
     const dlCount = downloadedFiles.size;
 
     const qualityOptions = Object.entries(QUALITY_LABELS)
@@ -1411,14 +1733,16 @@
         <div class="ds3-status-left">
           <div class="ds3-dot ${serverUp ? "up" : ""}" id="ds3-st-dot"></div>
           <div>
-            <div class="ds3-status-title" id="ds3-st-title">${serverUp ? `Helper Online (v${escapeHtml(serverTools.version || VERSION)} • port ${serverPort})` : "Helper Server Offline"}</div>
-            <div class="ds3-status-sub">${serverUp ? `${dlCount} downloaded track${dlCount === 1 ? "" : "s"} indexed` : 'Run "install.bat" once to start background converter'}</div>
+            <div class="ds3-status-title" id="ds3-st-title">${serverUp ? `Helper Online (v${escapeHtml(serverTools.version || VERSION)} • port ${serverPort})` : "Helper not set up yet"}</div>
+            <div class="ds3-status-sub">${serverUp ? `${dlCount} downloaded track${dlCount === 1 ? "" : "s"} indexed` : "One-time install — about 30 seconds"}</div>
           </div>
         </div>
-        <div class="ds3-chips">
-          <span class="ds3-chip ${serverTools.ffmpeg ? "ok" : "warn"}">ffmpeg ${serverTools.ffmpeg ? "✓" : "✗"}</span>
-          <span class="ds3-chip ${serverTools.ytdlp ? "ok" : "warn"}">yt-dlp ${serverTools.ytdlp ? "✓" : "fallback"}</span>
-        </div>
+        ${serverUp
+          ? `<div class="ds3-chips">
+               <span class="ds3-chip ${serverTools.ffmpeg ? "ok" : "warn"}">ffmpeg ${serverTools.ffmpeg ? "✓" : "✗"}</span>
+               <span class="ds3-chip ${serverTools.ytdlp ? "ok" : "warn"}">yt-dlp ${serverTools.ytdlp ? "✓" : "fallback"}</span>
+             </div>`
+          : `<button type="button" class="ds3-btn primary" id="ds3-st-setup">Set Up</button>`}
       </div>
 
       <div class="ds3-section">
@@ -1491,6 +1815,17 @@
       });
     });
 
+    // Wire the offline Set Up call-to-action
+    const setupBtn = wrap.querySelector("#ds3-st-setup");
+    if (setupBtn) {
+      setupBtn.addEventListener("click", () => {
+        if (Spicetify.PopupModal && typeof Spicetify.PopupModal.hide === "function") {
+          Spicetify.PopupModal.hide();
+        }
+        openSetupModal({ after: () => openSettingsModal() });
+      });
+    }
+
     // Wire Browse folder picker
     const pathInput = wrap.querySelector("#ds3-in-savedir");
     const browseBtn = wrap.querySelector("#ds3-btn-browse");
@@ -1521,7 +1856,7 @@
 
     wrap.querySelector("#ds3-btn-clearhist").addEventListener("click", async () => {
       try {
-        if (!serverUp) { notify("Server offline", true); return; }
+        if (!serverUp) { showSetupToast(); return; }
         await apiPost("/clear-history", {}, 4000);
         downloadedFiles.clear();
         refreshAllRowButtons();
@@ -1744,7 +2079,7 @@
     btn.classList.toggle("server-up", serverUp);
     btn.title = serverUp
       ? `Download current song as MP3 (server v${serverTools.version || "?"} on port ${serverPort})`
-      : "Download current song - server offline (run install.bat once)";
+      : "Download Song - helper not set up (click to set up)";
   }
 
   function addPlayerButton() {
@@ -1760,7 +2095,17 @@
     btn.id = "ds3-player-btn";
     btn.innerHTML = ICON_DL;
     btn.title = "Download current song as MP3";
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
+      if (!serverUp) await refreshServerState();
+      if (!serverUp) {
+        openSetupModal({
+          after: () => {
+            const restored = getActiveTrackUri();
+            if (restored) enqueue(restored);
+          },
+        });
+        return;
+      }
       const uri = getActiveTrackUri();
       if (!uri) { notify("Nothing is playing", true); return; }
       enqueue(uri);
@@ -1842,7 +2187,7 @@
         await loadHistory();
       } else if (!warnedServerDown) {
         warnedServerDown = true;
-        notify('Download Song: run "install.bat" once to enable downloads');
+        showSetupToast();
       }
     })();
 
@@ -1852,6 +2197,7 @@
       const up = await refreshServerState();
       if (up && !wasUp) {
         warnedServerDown = false;
+        hideToast("setup");
         await ensureSetup();
         await syncSettingsWithServer();
         await loadHistory();
