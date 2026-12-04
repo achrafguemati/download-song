@@ -766,7 +766,7 @@
         <div class="ds3-setup-badge">${ICON_DL}</div>
         <div>
           <div class="ds3-setup-title">One-time setup</div>
-          <div class="ds3-setup-sub">A small local helper converts your tracks to MP3. It installs only what is missing, runs hidden, and keeps itself alive afterwards.</div>
+          <div class="ds3-setup-sub">A small local helper converts your tracks to MP3.${isWindows ? " It installs only what is missing, runs hidden, and keeps itself alive afterwards." : ""}</div>
         </div>
       </div>
 
