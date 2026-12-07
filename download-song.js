@@ -1,6 +1,6 @@
 // NAME: Download Song
 // AUTHOR: achrafguemati
-// VERSION: 2.4.1
+// VERSION: 2.7.2
 // DESCRIPTION: Download Spotify tracks, playlists, and albums as tagged MP3s into
 // Local Files. One-click helper setup, clean context menu, playlist subfolders,
 // interactive popups with Open Song / Open Folder actions, and Download Settings.
@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.7.1";
+  const VERSION = "2.7.2";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -1424,6 +1424,72 @@
     );
   }
 
+  // Words that appear in theme uploads but do not name another song:
+  // "الجزء الثاني", "شارة العمل", "opening", "TV size", ...
+  const THEME_FILLER_WORDS = new Set(
+    [
+      "جز", "اول", "اولي", "ثاني", "ثانيه", "ثالث", "ثالثه",
+      "رابع", "رابعه", "خامس", "خامسه", "سادس", "اخير", "اخيره",
+      "عمل", "نسخه", "كورس", "part", "season", "version", "opening",
+      "ending", "theme", "ost", "op", "ed", "tv", "size", "ver",
+      "vol", "volume", "first", "second", "third", "fourth", "fifth",
+      "final", "last",
+    ].map((w) => normalizeText(w))
+  );
+
+  // Significant words a candidate adds to the show title. A clean theme
+  // upload is the show name (plus artist/channel, decoration, or instalment
+  // words). Anything else ("دروب ريمي", "أمي كم أهواها") is another song.
+  function extraThemeTitleWords(title, targetTitle, artists, channel) {
+    const words = normalizeText(title).split(" ").filter(Boolean);
+    const allowed = new Set();
+    const add = (word) => {
+      if (!word) return;
+      allowed.add(word);
+      allowed.add(stemWord(word));
+    };
+    for (const word of targetTitle.split(" ")) add(word);
+    for (const artist of artists || []) {
+      for (const word of normalizeText(artist).split(" ")) add(word);
+    }
+    for (const word of normalizeText(channel).split(" ")) add(word);
+
+    const targetIsArabic = /[\u0600-\u06FF]/.test(targetTitle);
+    return words.filter((word) => {
+      if (word.length < 3) return false;
+      // Ignore the other script: bilingual titles are translations.
+      if (/[\u0600-\u06FF]/.test(word) !== targetIsArabic) return false;
+      if (allowed.has(word) || allowed.has(stemWord(word))) return false;
+      if (DECORATION_WORDS.has(word) || DECORATION_WORDS.has(stemWord(word))) return false;
+      if (THEME_FILLER_WORDS.has(word) || THEME_FILLER_WORDS.has(stemWord(word))) return false;
+      return true;
+    });
+  }
+
+  // Altered/reuploaded versions. These must never be auto-picked when the
+  // Spotify track is the normal song, but stay allowed when its title asks
+  // for that version (e.g. "Song (Remix)").
+  const WRONG_VERSION_MARKERS = [
+    "slowed", "reverb", "nightcore", "sped up", "speed up", "8d",
+    "bass boosted", "karaoke", "instrumental", "cover", "remix",
+    "bootleg", "mashup", "medley", "ringtone", "reaction", "tutorial",
+    "piano", "guitar", "violin",
+  ];
+
+  function isWrongVersionTitle(title, targetTitle) {
+    const candidate = normalizeText(title);
+    const target = normalizeText(targetTitle);
+    for (const marker of WRONG_VERSION_MARKERS) {
+      const norm = normalizeText(marker);
+      if (!norm || target.includes(norm)) continue;
+      const re = new RegExp(
+        `(?:^|\\s)${norm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`
+      );
+      if (re.test(candidate)) return true;
+    }
+    return false;
+  }
+
   function pickFirstListSong(candidates, meta, preferArtist) {
     const targetTitle = normalizeText(cleanTitleForQuery(meta.name));
     if (PART_MARKER_RE.test(targetTitle)) return null;
@@ -1431,12 +1497,17 @@
 
     let first = null;
     let firstKey = null;
+    let firstClean = null;
+    let firstCleanKey = null;
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i];
       if (candidate._titleMatched === false) continue;
       if (!(candidate.duration >= 45 && candidate.duration <= 600)) continue;
       const titleNorm = normalizeText(candidate.title);
       const channelNorm = normalizeText(candidate.channel || candidate.uploader || "");
+      const extras = preferArtist
+        ? []
+        : extraThemeTitleWords(candidate.title, targetTitle, meta.artists, channelNorm);
       const titleCompact = titleNorm.replace(/\s+/g, "");
       const channelCompact = channelNorm.replace(/\s+/g, "");
       const artistMatched = preferArtist && normArtists.some((artist) => {
@@ -1462,6 +1533,7 @@
         continue;
       }
       if (isClipUpload(candidate, targetTitle)) continue;
+      if (isWrongVersionTitle(candidate.title, targetTitle)) continue;
       // A normal song is found through "artist + title", so that list is
       // authoritative. A Spacetoon theme is found through the bare show name,
       // but only near the top: deeper results are unrelated.
@@ -1479,8 +1551,17 @@
         firstKey = key;
         first = candidate;
       }
+      // A base theme may be uploaded with an instalment suffix, but a title
+      // that names a different song/show must not be trusted just because
+      // YouTube ranked it first.
+      if (!preferArtist && extras.length === 0 &&
+          (!firstCleanKey || key[0] < firstCleanKey[0] ||
+            (key[0] === firstCleanKey[0] && key[1] < firstCleanKey[1]))) {
+        firstCleanKey = key;
+        firstClean = candidate;
+      }
     }
-    return first;
+    return firstClean || first;
   }
 
   function scoreCandidate(c, meta) {
