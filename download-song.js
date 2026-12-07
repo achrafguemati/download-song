@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.6.0";
+  const VERSION = "2.7.0";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -1415,9 +1415,19 @@
     return false;
   }
 
-  function pickFirstListSong(candidates, meta) {
+  function isThemeTrack(meta) {
+    const artists = (meta.artists || []).map(normalizeText);
+    return artists.some((artist) =>
+      artist.includes("spacetoon") ||
+      artist.includes("سبيستون") ||
+      artist.includes("سبيس تون")
+    );
+  }
+
+  function pickFirstListSong(candidates, meta, preferArtist) {
     const targetTitle = normalizeText(cleanTitleForQuery(meta.name));
     if (PART_MARKER_RE.test(targetTitle)) return null;
+    const normArtists = (meta.artists || []).map(normalizeText).filter(Boolean);
 
     let first = null;
     let firstKey = null;
@@ -1425,17 +1435,28 @@
       const candidate = candidates[i];
       if (candidate._titleMatched === false) continue;
       if (!(candidate.duration >= 45 && candidate.duration <= 600)) continue;
-      // A theme upload can be titled exactly like the show, with no marker
-      // ("داي الشجاع"). Treat that as a song too.
-      if (!isSongUpload(candidate) && normalizeText(candidate.title) !== targetTitle) continue;
+      const titleNorm = normalizeText(candidate.title);
+      const channelNorm = normalizeText(candidate.channel || candidate.uploader || "");
+      const artistMatched = preferArtist && normArtists.some((artist) =>
+        titleNorm.includes(artist) || channelNorm.includes(artist)
+      );
+      // A theme upload can be titled exactly like the show, and a normal track
+      // is often uploaded without a marker: both are still songs.
+      if (!isSongUpload(candidate) && titleNorm !== targetTitle && !artistMatched) continue;
       if (isClipUpload(candidate, targetTitle)) continue;
-      // The bare-title search is authoritative: YouTube ranks the song people
-      // mean first for it. Other queries only fill in when it has no usable
-      // result, so a tie can never pick a different instalment.
+      // A normal song is found through "artist + title", so that list is
+      // authoritative. A Spacetoon theme is found through the bare show name,
+      // but only near the top: deeper results are unrelated.
       const bare = Number(candidate.bareRank);
-      const key = Number.isFinite(bare)
-        ? [0, bare]
-        : [1, Number.isFinite(Number(candidate.rank)) ? Number(candidate.rank) : i];
+      const artist = Number(candidate.artistRank);
+      const primary = preferArtist
+        ? artist
+        : (Number.isFinite(bare) && bare <= 5 ? bare : undefined);
+      const secondary = preferArtist ? bare : artist;
+      let key;
+      if (Number.isFinite(primary)) key = [0, primary];
+      else if (Number.isFinite(secondary)) key = [1, secondary];
+      else key = [2, Number.isFinite(Number(candidate.rank)) ? Number(candidate.rank) : i];
       if (!firstKey || key[0] < firstKey[0] || (key[0] === firstKey[0] && key[1] < firstKey[1])) {
         firstKey = key;
         first = candidate;
@@ -1576,19 +1597,18 @@
       for (const it of list || []) {
         const prev = byId.get(it.videoId);
         if (!prev) {
-          byId.set(it.videoId,
-            isBare && Number.isFinite(it.rank) ? { ...it, bareRank: it.rank } : it);
+          const entry = { ...it };
+          if (Number.isFinite(it.rank)) {
+            entry[isBare ? "bareRank" : "artistRank"] = it.rank;
+          }
+          byId.set(it.videoId, entry);
           continue;
         }
-        const patch = {};
-        if (Number.isFinite(it.rank) && (!Number.isFinite(prev.rank) || it.rank < prev.rank)) {
-          patch.rank = it.rank;
+        if (Number.isFinite(it.rank)) {
+          if (!Number.isFinite(prev.rank) || it.rank < prev.rank) prev.rank = it.rank;
+          const key = isBare ? "bareRank" : "artistRank";
+          if (!Number.isFinite(prev[key]) || it.rank < prev[key]) prev[key] = it.rank;
         }
-        if (isBare && Number.isFinite(it.rank) &&
-          (!Number.isFinite(prev.bareRank) || it.rank < prev.bareRank)) {
-          patch.bareRank = it.rank;
-        }
-        if (Object.keys(patch).length) byId.set(it.videoId, { ...prev, ...patch });
       }
     };
 
@@ -1606,7 +1626,7 @@
 
     // For a base theme, use the first song in the search list, including
     // instalment uploads. No view counting.
-    const firstSong = pickFirstListSong(ranked, meta);
+    const firstSong = pickFirstListSong(ranked, meta, !isThemeTrack(meta));
     if (firstSong) {
       best = firstSong;
     }
