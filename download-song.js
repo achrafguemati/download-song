@@ -1,6 +1,6 @@
 // NAME: Download Song
 // AUTHOR: achrafguemati
-// VERSION: 2.4.0
+// VERSION: 2.4.1
 // DESCRIPTION: Download Spotify tracks, playlists, and albums as tagged MP3s into
 // Local Files. One-click helper setup, clean context menu, playlist subfolders,
 // interactive popups with Open Song / Open Folder actions, and Download Settings.
@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.4.0";
+  const VERSION = "2.4.1";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -80,11 +80,55 @@
   ];
   const PENALTY_MARKERS = [
     "cover", "karaoke", "instrumental", "nightcore", "slowed", "reverb",
-    "sped up", "8d audio", "reaction", "review", "tutorial", "piano", "guitar",
+    "sped up", "8d audio", "8d", "reaction", "review", "tutorial", "piano", "guitar",
     "violin", "drum", "remix", "bootleg", "mashup", "medley", "best of",
-    "album complet", "full album", "live", "en live", "concert", "festival",
+    "album complet", "full album", "concert", "festival",
     "extrait", "teaser", "trailer", "snippet", "ringtone", "shorts", "#shorts",
   ];
+
+  // Uploads that are not the song itself: scenes, sketches, nostalgia
+  // montages, TV-schedule clips, interviews, etc.
+  const CLIP_MARKERS = [
+    "ذكريات", "سكيتش", "كشف", "تحولات", "مشهد", "مشاهد", "مقطع", "مقاطع",
+    "لقطات", "حلقه", "حلقة", "حلقات", "الحلقه", "الحلقة", "برنامج", "لقاء",
+    "كواليس", "اعلان", "إعلان", "تيزر", "فاصل", "مواعيد", "تشاهدون", "تحدي",
+    "مقتطف", "ميدلي", "medley", "dance mix", "ريمكس", "remix", "challenge",
+    "compilation", "بدون موسيقي", "بدون موسيقى", "كاريوكي", "karaoke",
+    "مسرعه", "مسرعة", "بطيئه", "بطيئة",
+  ];
+
+  // Words that signal a real song/theme upload.
+  const SONG_MARKERS = [
+    "اغنيه", "اغنية", "أغنية", "شاره", "شارة", "مقدمه", "مقدمة", "opening",
+    "intro", "official audio", "official video", "official lyric", "lyrics",
+    "كلمات", "vevo", "topic", "song",
+  ];
+
+  // Different instalments of the same franchise are different songs.
+  const SEQUEL_MARKERS = [
+    "زد", "كاي", "z", "kai", "سوبر", "super", "gt", "شيبودن", "shippuden",
+    "الموسم", "موسم", "season", "بروثيرود", "brotherhood", "جديد", "جديده", "new",
+  ];
+
+  // Words that decorate a song title but do not change which song it is.
+  const DECORATION_WORDS = new Set([
+    "شاره", "بدايه", "نهايه", "اغنيه", "مع", "الكلمات", "كلمات", "بدون",
+    "موسيقي", "official", "audio", "video", "lyrics", "lyric", "clip",
+    "opening", "intro", "ending", "ost", "hd", "hq", "4k", "remaster",
+    "remastered", "version", "clean", "explicit", "سبيس", "تون", "سبيستون",
+    "spacetoon", "كرتون", "انمي", "anime", "tv", "full", "song", "track",
+    "topic", "vevo", "music", "قناه", "channel", "حفله", "live", "لايف",
+    "concert", "من", "في", "علي", "الي", "و", "the", "a", "of", "and",
+    "feat", "ft", "with", "اصلي", "اصليه", "رسمي", "رسميه", "كامل", "كامله",
+    "قديم", "قديمه", "جديد", "جديده", "new",
+  ].map((w) => normalizeText(w)));
+
+  function stemWord(word) {
+    let s = String(word || "");
+    if (s.length > 3 && s.startsWith("ال")) s = s.slice(2);
+    if (s.length > 3 && s.endsWith("ه")) s = s.slice(0, -1);
+    return s;
+  }
 
   // ───────────────────────────────────────────────────────────────────────────
   // State
@@ -200,12 +244,23 @@
   function normalizeText(str) {
     return String(str || "")
       .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+      // Fold Arabic so hamza/alef/ya/ta-marbuta variants compare equal.
+      .replace(/[\u064B-\u065F\u0670]/g, "")
+      .replace(/\u0640/g, "")
+      .replace(/[أإآٱ]/g, "ا")
+      .replace(/ى/g, "ي")
+      .replace(/ة/g, "ه")
+      .replace(/ؤ/g, "و")
+      .replace(/ئ/g, "ي")
+      .replace(/ء/g, "")
       .replace(/[\[\(][^\]\)]*(?:feat|ft|with|official|audio|video|remaster|version|clean|explicit)[^\]\)]*[\]\)]/gi, " ")
       .replace(/[^a-z0-9\u0600-\u06ff\u0400-\u04ff]+/gi, " ")
       .replace(/\s+/g, " ").trim();
   }
   function cleanTitleForQuery(title) {
     return String(title || "")
+      // Drop a leading "(Live)" marker so search uses the bare song name.
+      .replace(/^\s*[\[\(]\s*(?:live|لايف|حفلة|حفله|حفل|concert)(?:\s+(?:version|edit|recording|session))?\s*[\]\)]\s*/i, "")
       .replace(/\s*[\[\(](?:feat\.?|ft\.?|with)\s+[^\]\)]+[\]\)]/gi, "")
       .replace(/\s+-\s+(?:remaster(?:ed)?|single version|album version|explicit|clean).*$/i, "")
       .replace(/\s+/g, " ").trim();
@@ -1310,16 +1365,16 @@
   // ───────────────────────────────────────────────────────────────────────────
   async function searchPiped(base, q) {
     const d = await fetchJson(`${base}/search?q=${encodeURIComponent(q)}&filter=videos`, 3600);
-    return (Array.isArray(d.items) ? d.items : []).map(it => {
+    return (Array.isArray(d.items) ? d.items : []).map((it, rank) => {
       const id = extractYouTubeId(it.url); if (!id) return null;
-      return { videoId: id, title: it.title || "", channel: it.uploaderName || "", verified: !!it.uploaderVerified, duration: Number(it.duration) || 0, views: Number(it.views) || 0 };
+      return { videoId: id, title: it.title || "", channel: it.uploaderName || "", verified: !!it.uploaderVerified, duration: Number(it.duration) || 0, views: Number(it.views) || 0, rank };
     }).filter(Boolean);
   }
   async function searchInvidious(base, q) {
     const d = await fetchJson(`${base}/api/v1/search?q=${encodeURIComponent(q)}&type=video`, 3600);
-    return (Array.isArray(d) ? d : []).map(it => {
+    return (Array.isArray(d) ? d : []).map((it, rank) => {
       const id = extractYouTubeId(it.videoId); if (!id) return null;
-      return { videoId: id, title: it.title || "", channel: it.author || "", verified: !!it.authorVerified, duration: Number(it.lengthSeconds) || 0, views: Number(it.viewCount) || 0 };
+      return { videoId: id, title: it.title || "", channel: it.author || "", verified: !!it.authorVerified, duration: Number(it.lengthSeconds) || 0, views: Number(it.viewCount) || 0, rank };
     }).filter(Boolean);
   }
   function scoreCandidate(c, meta) {
@@ -1340,10 +1395,18 @@
       if (nt === target) score += 80;
       else if (nt.includes(target) || (spT.length >= 4 && spC.includes(spT))) score += 65;
       else {
+        // Compare whole words, never substrings, so short words like "el" do
+        // not match inside unrelated words (e.g. "officiel").
         const words = target.split(" ").filter(w => w.length >= 2);
-        const hits = words.filter(w => nt.includes(w) || spC.includes(w)).length;
-        if (words.length) score += Math.round((hits / words.length) * 45);
-        if (hits === 0) { score -= 260; titleMatched = false; }
+        const strongWords = words.filter(w => w.length >= 3);
+        const countWord = (w) => new RegExp(`(?:^|\\s)${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`).test(nt);
+        const hits = words.filter(countWord).length;
+        const strongHits = strongWords.filter(countWord).length;
+        const denom = strongWords.length || words.length;
+        const num = strongWords.length ? strongHits : hits;
+        if (denom) score += Math.round((num / denom) * 45);
+        const enough = denom ? num >= Math.max(1, Math.ceil(denom * 0.6)) : true;
+        if (!enough) { score -= 260; titleMatched = false; }
       }
     }
     if (primary) {
@@ -1362,11 +1425,58 @@
       }
     }
     for (const bad of PENALTY_MARKERS) if (!target.includes(bad) && nt.includes(bad)) score -= 85;
+
+    // Reject scenes, sketches, montages, TV clips, etc.
+    for (const clip of CLIP_MARKERS) {
+      const marker = normalizeText(clip);
+      if (marker && !target.includes(marker) && (nt.includes(marker) || nc.includes(marker))) score -= 130;
+    }
+
+    const candWordList = nt.split(" ").filter(Boolean);
+    const candWords = new Set(candWordList);
+    const targetWords = new Set(target.split(" ").filter(Boolean));
+
+    // A different instalment ("Z Kai", "Super", "Season 2") is a different song.
+    for (const sequel of SEQUEL_MARKERS) {
+      if (candWords.has(sequel) && !targetWords.has(sequel)) score -= 70;
+    }
+    if (/الجز/.test(nt) && !/الجز/.test(target)) score -= 150;
+
+    // Reward uploads that clearly present themselves as a song/theme.
+    for (const song of SONG_MARKERS) {
+      const marker = normalizeText(song);
+      if (marker && (nt.includes(marker) || nc.includes(marker))) { score += 25; break; }
+    }
+
+    // Precision: extra significant words usually mean a different song.
+    if (titleMatched) {
+      const allowed = new Set();
+      const addAllowed = (w) => { if (!w) return; allowed.add(w); allowed.add(stemWord(w)); };
+      for (const w of targetWords) addAllowed(w);
+      for (const a of artists) for (const w of a.split(" ")) addAllowed(w);
+      for (const w of nc.split(" ")) addAllowed(w);
+      const targetIsArabic = /[\u0600-\u06FF]/.test(target);
+      const extras = candWordList.filter((w) => {
+        if (w.length < 3) return false;
+        const isArabicWord = /[\u0600-\u06FF]/.test(w);
+        if (isArabicWord !== targetIsArabic) return false;
+        return !allowed.has(w) && !allowed.has(stemWord(w)) &&
+          !DECORATION_WORDS.has(w) && !DECORATION_WORDS.has(stemWord(w));
+      });
+      if (extras.length) score -= Math.min(300, extras.length * 80);
+    }
+
     if (durSec > 0 && c.duration > 0) {
       const diff = Math.abs(c.duration - durSec);
-      if (diff <= 3) score += 50; else if (diff <= 8) score += 35;
-      else if (diff <= 18) score += 18; else if (diff <= 40) score += 4; else if (diff > 90) score -= 55;
+      if (diff <= 3) score += 150; else if (diff <= 8) score += 120;
+      else if (diff <= 15) score += 60; else if (diff > 50) score -= 150;
+      else if (diff > 30) score -= 40;
     }
+
+    // YouTube's own ranking is a useful tiebreaker, not the deciding factor.
+    const rank = Number(c.rank);
+    if (Number.isFinite(rank) && rank >= 0) score += Math.max(0, 110 - rank * 14);
+
     if (c.views > 0) score += Math.min(14, Math.round(Math.log10(c.views + 1) * 2.2));
     c._titleMatched = titleMatched;
     return score;
@@ -1376,24 +1486,39 @@
     if (!meta.name) return null;
     if (ytMatchCache.has(meta.uri)) return ytMatchCache.get(meta.uri);
 
-    const cleanTitle = cleanTitleForQuery(meta.name);
-    const artistsText = (meta.artists || []).slice(0, 2).join(" ");
-    const rawQuery = `${artistsText} ${cleanTitle}`.replace(/\s+/g, " ").trim();
-    if (!rawQuery) return null;
-    const asciiQuery = rawQuery.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    // Search the bare title (YouTube ranks the official song first) and also
+    // "artist + title" (needed for generic titles like "Paralysé"). Merge every
+    // provider so a fast-but-poor result list cannot hide the right video.
+    const cleanTitle = cleanTitleForQuery(meta.name).replace(/\s+/g, " ").trim();
+    if (!cleanTitle) return null;
 
-    const runSearch = async (q) => Promise.any([
-      ...PIPED_INSTANCES.map(u => () => searchPiped(u, q)),
-      ...INVIDIOUS_INSTANCES.map(u => () => searchInvidious(u, q)),
-    ].map(async (fn) => { const list = await fn(); if (!list || !list.length) throw new Error("empty"); return list; }));
+    const artistsText = (meta.artists || []).slice(0, 2).join(" ").trim();
+    const primaryArtist = (meta.artists && meta.artists[0]) || "";
+    const queries = [cleanTitle];
+    if (artistsText && primaryArtist && !normalizeText(cleanTitle).includes(normalizeText(primaryArtist))) {
+      queries.push(`${artistsText} ${cleanTitle}`.replace(/\s+/g, " ").trim());
+    }
+
+    const providers = [
+      ...PIPED_INSTANCES.map(u => (q) => searchPiped(u, q)),
+      ...INVIDIOUS_INSTANCES.map(u => (q) => searchInvidious(u, q)),
+    ];
 
     const byId = new Map();
-    try {
-      const winner = await (asciiQuery !== rawQuery
-        ? Promise.any([runSearch(rawQuery), runSearch(asciiQuery)])
-        : runSearch(rawQuery));
-      for (const it of winner || []) if (!byId.has(it.videoId)) byId.set(it.videoId, it);
-    } catch {}
+    const merge = (list) => {
+      for (const it of list || []) {
+        const prev = byId.get(it.videoId);
+        if (!prev) byId.set(it.videoId, it);
+        else if (Number.isFinite(it.rank) && (!Number.isFinite(prev.rank) || it.rank < prev.rank)) {
+          byId.set(it.videoId, { ...prev, rank: it.rank });
+        }
+      }
+    };
+
+    await Promise.all(queries.map(async (q) => {
+      const settled = await Promise.allSettled(providers.map(fn => fn(q)));
+      for (const r of settled) if (r.status === "fulfilled") merge(r.value);
+    }));
 
     const ranked = Array.from(byId.values())
       .map(c => { c.score = scoreCandidate(c, meta); return c; })
