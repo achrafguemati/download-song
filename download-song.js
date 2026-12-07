@@ -1,6 +1,6 @@
 // NAME: Download Song
 // AUTHOR: achrafguemati
-// VERSION: 2.7.3
+// VERSION: 2.7.4
 // DESCRIPTION: Download Spotify tracks, playlists, and albums as tagged MP3s into
 // Local Files. One-click helper setup, clean context menu, playlist subfolders,
 // interactive popups with Open Song / Open Folder actions, and Download Settings.
@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.7.3";
+  const VERSION = "2.7.4";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -1455,6 +1455,28 @@
     );
   }
 
+  // Anime rap/cover channels title their uploads with the real show name, so
+  // title matching alone cannot tell them apart. For a theme track, a title or
+  // channel that combines "anime" with a cover/adaptation marker is not the
+  // real opening.
+  const THEME_COVER_MARKERS = new Set([
+    "rap", "cover", "covers", "remix", "reggae", "lofi", "piano",
+    "instrumental", "karaoke", "nightcore", "slowed", "reverb", "8d",
+    "tribute", "parody", "fanmade",
+  ]);
+
+  function isThemeCoverUpload(candidate) {
+    const text = normalizeText(
+      `${candidate.channel || candidate.uploader || ""} ${candidate.title || ""}`
+    );
+    const words = new Set(text.split(" ").filter(Boolean));
+    if (!words.has("anime")) return false;
+    for (const marker of THEME_COVER_MARKERS) {
+      if (words.has(marker)) return true;
+    }
+    return false;
+  }
+
   // Words that appear in theme uploads but do not name another song:
   // "الجزء الثاني", "شارة العمل", "opening", "TV size", ...
   const THEME_FILLER_WORDS = new Set(
@@ -1469,9 +1491,11 @@
   );
 
   // Significant words a candidate adds to the show title. A clean theme
-  // upload is the show name (plus artist/channel, decoration, or instalment
-  // words). Anything else ("دروب ريمي", "أمي كم أهواها") is another song.
-  function extraThemeTitleWords(title, targetTitle, artists, channel) {
+  // upload is the show name (plus artist, decoration, or instalment words).
+  // Anything else ("دروب ريمي", "أمي كم أهواها") is another song. Channel
+  // names are not trusted: a fan channel can smuggle its own name into the
+  // title and make a different song look clean.
+  function extraThemeTitleWords(title, targetTitle, artists) {
     const words = normalizeText(title).split(" ").filter(Boolean);
     const allowed = new Set();
     const add = (word) => {
@@ -1483,7 +1507,6 @@
     for (const artist of artists || []) {
       for (const word of normalizeText(artist).split(" ")) add(word);
     }
-    for (const word of normalizeText(channel).split(" ")) add(word);
 
     const targetIsArabic = /[\u0600-\u06FF]/.test(targetTitle);
     return words.filter((word) => {
@@ -1645,15 +1668,31 @@
     let firstCleanKey = null;
     const cleans = [];
     const normals = [];
+    // Providers each number their own list from zero, so two real uploads can
+    // share the same rank. Break that tie by views (then score) instead of
+    // letting provider merge order decide.
+    const betterThan = (candidate, key, best, bestKey) => {
+      if (!bestKey) return true;
+      if (key[0] !== bestKey[0]) return key[0] < bestKey[0];
+      if (key[1] !== bestKey[1]) return key[1] < bestKey[1];
+      const views = Number(candidate.views) || 0;
+      const bestViews = Number(best.views) || 0;
+      if (views !== bestViews) return views > bestViews;
+      return (Number(candidate.score) || 0) > (Number(best.score) || 0);
+    };
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i];
       if (candidate._titleMatched === false) continue;
       if (!(candidate.duration >= 45 && candidate.duration <= 600)) continue;
+      // A 75-second theme is not the same song as a 186-second track that
+      // happens to share its name. Keep theme uploads near the Spotify length.
+      if (!preferArtist && !durationNearTarget(candidate, meta, 30)) continue;
+      if (!preferArtist && isThemeCoverUpload(candidate)) continue;
       const titleNorm = normalizeText(candidate.title);
       const channelNorm = normalizeText(candidate.channel || candidate.uploader || "");
       const extras = preferArtist
         ? []
-        : extraThemeTitleWords(candidate.title, targetTitle, meta.artists, channelNorm);
+        : extraThemeTitleWords(candidate.title, targetTitle, meta.artists);
       // The artist must lead the title or the channel: "Amon - Let It Go"
       // matches, but "Let It Go by Morissette Amon" is another artist.
       const artistLeads = (text) =>
@@ -1687,7 +1726,7 @@
       if (Number.isFinite(primary)) key = [0, primary];
       else if (Number.isFinite(secondary)) key = [1, secondary];
       else key = [2, Number.isFinite(Number(candidate.rank)) ? Number(candidate.rank) : i];
-      if (!firstKey || key[0] < firstKey[0] || (key[0] === firstKey[0] && key[1] < firstKey[1])) {
+      if (betterThan(candidate, key, first, firstKey)) {
         firstKey = key;
         first = candidate;
       }
@@ -1699,15 +1738,28 @@
       // YouTube ranked it first.
       if (!preferArtist && extras.length === 0) {
         cleans.push({ candidate, key });
-        if (!firstCleanKey || key[0] < firstCleanKey[0] ||
-            (key[0] === firstCleanKey[0] && key[1] < firstCleanKey[1])) {
+        if (betterThan(candidate, key, firstClean, firstCleanKey)) {
           firstCleanKey = key;
           firstClean = candidate;
         }
       }
     }
 
-    let selected = firstClean || first;
+    // Start from the best-ranked candidate. A cleaner title can break the tie,
+    // but only inside the same small window: a 488-view "2022" clip must not
+    // beat the real upload just because it says "أغنية".
+    let selected = first;
+    let selectedKey = firstKey;
+    if (
+      !preferArtist &&
+      firstClean &&
+      firstKey &&
+      firstCleanKey[0] === firstKey[0] &&
+      firstCleanKey[1] <= firstKey[1] + 2
+    ) {
+      selected = firstClean;
+      selectedKey = firstCleanKey;
+    }
     if (preferArtist && normals.length) {
       selected = pickAuthoritativeSong(normals, meta) || selected;
     }
@@ -1715,13 +1767,18 @@
       cleans.sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1]);
       // A title that says "شارة"/"opening" is the actual theme; a bare show
       // name may be a clip. Stay inside the same top window.
-      const near = cleans.slice(0, 4);
-      const contextPick = near.find(
+      const contextPick = cleans.find(
         (entry) =>
+          selectedKey &&
+          entry.key[0] === selectedKey[0] &&
+          entry.key[1] <= selectedKey[1] + 2 &&
           hasThemeContext(entry.candidate.title) &&
           durationNearTarget(entry.candidate, meta, 30)
       );
-      if (contextPick) selected = contextPick.candidate;
+      if (contextPick) {
+        selected = contextPick.candidate;
+        selectedKey = contextPick.key;
+      }
       // A clean official upload of exactly this song, near the Spotify
       // length, beats a fan reupload even when it ranks a little lower.
       if (!isOfficialThemeChannel(selected, meta)) {
@@ -1903,7 +1960,8 @@
 
     const ranked = Array.from(byId.values())
       .map(c => { c.score = scoreCandidate(c, meta); return c; })
-      .sort((a, b) => b.score - a.score);
+      .sort((a, b) => b.score - a.score)
+      .filter(c => !isThemeTrack(meta) || !isThemeCoverUpload(c));
     const matched = ranked.filter(c => c._titleMatched !== false);
     let best = (matched.length ? matched : ranked)[0] || null;
 
