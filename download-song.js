@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.7.0";
+  const VERSION = "2.7.1";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -1437,12 +1437,30 @@
       if (!(candidate.duration >= 45 && candidate.duration <= 600)) continue;
       const titleNorm = normalizeText(candidate.title);
       const channelNorm = normalizeText(candidate.channel || candidate.uploader || "");
-      const artistMatched = preferArtist && normArtists.some((artist) =>
-        titleNorm.includes(artist) || channelNorm.includes(artist)
-      );
-      // A theme upload can be titled exactly like the show, and a normal track
-      // is often uploaded without a marker: both are still songs.
-      if (!isSongUpload(candidate) && titleNorm !== targetTitle && !artistMatched) continue;
+      const titleCompact = titleNorm.replace(/\s+/g, "");
+      const channelCompact = channelNorm.replace(/\s+/g, "");
+      const artistMatched = preferArtist && normArtists.some((artist) => {
+        const compactArtist = artist.replace(/\s+/g, "");
+        return (
+          titleNorm.includes(artist) ||
+          channelNorm.includes(artist) ||
+          titleCompact.includes(compactArtist) ||
+          channelCompact.includes(compactArtist)
+        );
+      });
+      // A normal song must name its artist and its title: that keeps a
+      // same-titled song by someone else out of the pick. A theme upload can
+      // instead be titled like the show itself, or marked as a song.
+      if (preferArtist) {
+        if (!artistMatched) continue;
+      } else if (
+        !isSongUpload(candidate) &&
+        titleNorm !== targetTitle &&
+        !titleNorm.startsWith(targetTitle + " ") &&
+        !titleNorm.endsWith(" " + targetTitle)
+      ) {
+        continue;
+      }
       if (isClipUpload(candidate, targetTitle)) continue;
       // A normal song is found through "artist + title", so that list is
       // authoritative. A Spacetoon theme is found through the bare show name,
