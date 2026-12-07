@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.4.1";
+  const VERSION = "2.5.0";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -1377,6 +1377,69 @@
       return { videoId: id, title: it.title || "", channel: it.author || "", verified: !!it.authorVerified, duration: Number(it.lengthSeconds) || 0, views: Number(it.viewCount) || 0, rank };
     }).filter(Boolean);
   }
+
+  // "الجزء"/"الموسم" variants are different songs, but when the Spotify track
+  // is the base theme and only part uploads exist, the most popular part is the
+  // real song people know.
+  const PART_MARKER_RE = /الجز|الموسم|موسم|season|part/i;
+
+  function hasMarker(text, markers) {
+    for (const marker of markers) {
+      const norm = normalizeText(marker);
+      if (norm && text.includes(norm)) return true;
+    }
+    return false;
+  }
+
+  function isSongUpload(candidate) {
+    const title = normalizeText(candidate.title);
+    const channel = normalizeText(candidate.channel);
+    return (
+      hasMarker(title, SONG_MARKERS) ||
+      hasMarker(channel, SONG_MARKERS) ||
+      hasMarker(title, POSITIVE_MARKERS) ||
+      hasMarker(channel, POSITIVE_MARKERS)
+    );
+  }
+
+  function isClipUpload(candidate, targetTitle) {
+    const title = normalizeText(candidate.title);
+    const channel = normalizeText(candidate.channel);
+    for (const marker of CLIP_MARKERS) {
+      const norm = normalizeText(marker);
+      if (norm && !targetTitle.includes(norm) && (title.includes(norm) || channel.includes(norm))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function pickPopularPartSong(candidates, meta) {
+    const targetTitle = normalizeText(cleanTitleForQuery(meta.name));
+    if (PART_MARKER_RE.test(targetTitle)) return null;
+
+    let best = null;
+    for (const candidate of candidates) {
+      if (candidate._titleMatched === false) continue;
+      if (!(candidate.duration >= 45 && candidate.duration <= 600)) continue;
+      if (!(Number(candidate.views) > 0)) continue;
+      if (!PART_MARKER_RE.test(normalizeText(candidate.title))) continue;
+      if (!isSongUpload(candidate)) continue;
+      if (isClipUpload(candidate, targetTitle)) continue;
+      if (!best || Number(candidate.views) > Number(best.views)) best = candidate;
+    }
+    return best;
+  }
+
+  // A part upload should replace the direct pick only when it is clearly the
+  // version people mean: far more viewed (3x and at least 1M more) than the
+  // direct match.
+  function isPopularPartDominant(part, best) {
+    const partViews = Number(part.views) || 0;
+    const bestViews = Number(best.views) || 0;
+    return partViews > 0 && partViews >= Math.max(bestViews * 3, bestViews + 1000000);
+  }
+
   function scoreCandidate(c, meta) {
     const nt = normalizeText(c.title), nc = normalizeText(c.channel);
     const combined = nt + " " + nc;
@@ -1524,7 +1587,15 @@
       .map(c => { c.score = scoreCandidate(c, meta); return c; })
       .sort((a, b) => b.score - a.score);
     const matched = ranked.filter(c => c._titleMatched !== false);
-    const best = (matched.length ? matched : ranked)[0] || null;
+    let best = (matched.length ? matched : ranked)[0] || null;
+
+    // When the track is the base theme and only part uploads exist, the most
+    // popular part is the real song people know. Only override a direct pick
+    // when the part is overwhelmingly more popular.
+    const popularPart = pickPopularPartSong(ranked, meta);
+    if (popularPart && (!best || isPopularPartDominant(popularPart, best))) {
+      best = popularPart;
+    }
     ytMatchCache.set(meta.uri, best);
     return best;
   }
