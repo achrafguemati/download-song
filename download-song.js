@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.8.1";
+  const VERSION = "2.8.2";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -69,8 +69,9 @@
     "https://api.piped.private.coffee",
     "https://pipedapi.ducks.party",
   ];
+  // Only public instance that currently serves the API with CORS.
   const INVIDIOUS_INSTANCES = [
-    "https://invidious.f5.si",
+    "https://yt.chocolatemoo53.com",
   ];
   // A provider that just failed is skipped for a while instead of costing every
   // search another timeout. Its results were empty anyway, so skipping it does
