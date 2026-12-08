@@ -21,7 +21,7 @@
   // ───────────────────────────────────────────────────────────────────────────
   // Config & Constants
   // ───────────────────────────────────────────────────────────────────────────
-  const VERSION = "2.8.2";
+  const VERSION = "2.8.3";
   const SERVER_PORTS = [7879, 7880, 7881, 7882, 7883];
   const SERVER_HOSTS = ["127.0.0.1", "localhost"];
   const POLL_MS = 650;
@@ -1522,6 +1522,7 @@
       if (!titleMatchesTarget(candidate.title, targetTitle)) return false;
       if (isClipUpload(candidate, targetTitle)) return false;
       if (isThemeCoverUpload(candidate)) return false;
+      if (hasMismatchedEdition(candidate.title, targetTitle)) return false;
       if (extraThemeTitleWords(candidate.title, targetTitle, meta.artists || []).length) return false;
       if (!durationNearTarget(candidate, meta, 30)) return false;
       if (PART_MARKER_RE.test(targetTitle) && hasMismatchedVersion(candidate, targetTitle)) return false;
@@ -1630,6 +1631,17 @@
   // uploads: whatever the list shows first is the version people mean. A
   // specific instalment track keeps the normal scoring so that part wins.
   const PART_MARKER_RE = /الجز|الموسم|موسم|season|part/i;
+
+  // "شارة النهاية" is a different song from "شارة البداية", yet both reduce to
+  // the show name once the labels are dropped, so the closing theme used to
+  // beat the real opening.
+  const ENDING_EDITION_RE = /(?:^|\s)(?:النهايه|نهايه|نهاية|النهاية|ending|end)(?:\s|$)/i;
+
+  function hasMismatchedEdition(title, targetTitle) {
+    const cand = normalizeText(title);
+    const target = normalizeText(targetTitle);
+    return ENDING_EDITION_RE.test(cand) && !ENDING_EDITION_RE.test(target);
+  }
 
   function hasMarker(text, markers) {
     for (const marker of markers) {
@@ -2171,6 +2183,8 @@
           durationNearTarget(candidate, meta, 25) &&
           (titleMatchesTarget(candidate.title, targetTitle) ||
             (isOfficialThemeArtist(candidate) && sharesThemeHeadline(candidate, targetTitle))) &&
+          // The closing theme shares the show name but is a different song.
+          !hasMismatchedEdition(candidate.title, targetTitle) &&
           // A part/season label disqualifies a fan upload, but the official
           // Spacetoon channel is still the reference for the show. It is ranked
           // below an exact-version upload instead of being dropped.
@@ -2253,6 +2267,11 @@
       if (candWords.has(sequel) && !targetWords.has(sequel)) score -= 70;
     }
     if (/الجز/.test(nt) && !/الجز/.test(target)) score -= 150;
+    // The closing theme is a different song from the opening.
+    if (hasMismatchedEdition(c.title, target)) {
+      score -= 220;
+      titleMatched = false;
+    }
 
     // Reward uploads that clearly present themselves as a song/theme.
     for (const song of SONG_MARKERS) {
@@ -2296,6 +2315,7 @@
     // channel is authoritative and the headline word is present.
     if (
       !titleMatched &&
+      !hasMismatchedEdition(c.title, target) &&
       isThemeTrack(meta) &&
       isOfficialThemeArtist(c) &&
       sharesThemeHeadline(c, target)
