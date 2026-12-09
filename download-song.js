@@ -442,10 +442,14 @@
       .ds3-collection-btn {
         display: flex; align-items: center; justify-content: center;
         align-self: center; margin: 0;
-        width: 32px; height: 56px; padding: 0; border: 0;
-        flex-shrink: 0; background: transparent;
+        width: 32px; height: 56px; padding: 12px 0; border: 0;
+        border-radius: 9999px; flex-shrink: 0; background: transparent;
         color: var(--spice-subtext, #b3b3b3); cursor: pointer;
+        transition: color .15s cubic-bezier(.3, 0, 0, 1), transform .15s cubic-bezier(.3, 0, 0, 1);
+        will-change: transform;
       }
+      .ds3-collection-btn:hover { color: #fff; transform: scale(1.04); }
+      .ds3-collection-btn:active { transform: scale(.96); }
       .ds3-collection-btn svg {
         width: 32px; height: 32px; flex-shrink: 0;
       }
