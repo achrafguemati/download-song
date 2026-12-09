@@ -446,7 +446,7 @@
         color: var(--spice-subtext, #b3b3b3); cursor: pointer;
         transition: color .15s, background .15s, transform .1s;
       }
-      .ds3-collection-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+      .ds3-collection-btn svg { width: 32px; height: 32px; flex-shrink: 0; }
       .ds3-collection-btn:hover {
         color: #fff; background: rgba(255,255,255,.1); transform: scale(1.04);
       }
