@@ -441,26 +441,14 @@
 
       .ds3-collection-btn {
         display: flex; align-items: center; justify-content: center;
-        align-self: center; margin: 0; position: relative;
-        width: 32px; height: 56px; padding: 0; border: 0; border-radius: 50%;
+        align-self: center; margin: 0;
+        width: 32px; height: 56px; padding: 0; border: 0;
         flex-shrink: 0; background: transparent;
         color: var(--spice-subtext, #b3b3b3); cursor: pointer;
-        transition: color .15s, transform .1s;
-      }
-      .ds3-collection-btn::before {
-        content: ""; position: absolute; left: 50%; top: 50%;
-        width: 48px; height: 48px; border-radius: 50%;
-        transform: translate(-50%, -50%);
-        background: transparent; transition: background .15s;
-        pointer-events: none;
       }
       .ds3-collection-btn svg {
         width: 32px; height: 32px; flex-shrink: 0;
-        position: relative; z-index: 1;
       }
-      .ds3-collection-btn:hover { color: #fff; transform: scale(1.04); }
-      .ds3-collection-btn:hover::before { background: rgba(255,255,255,.1); }
-      .ds3-collection-btn:active { transform: scale(.96); }
 
       /* Popups / Toasts */
       #ds3-toasts {
