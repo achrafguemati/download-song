@@ -440,16 +440,15 @@
       #ds3-player-btn.server-up::after { background: #1ed760; }
 
       .ds3-collection-btn {
-        display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-        height: 32px; padding: 0 12px; border-radius: 999px; flex-shrink: 0;
-        border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.04);
-        color: var(--spice-text, #eaeaea); font-size: 12px; font-weight: 700;
-        letter-spacing: .2px; cursor: pointer;
-        transition: color .15s, border-color .15s, transform .1s, background .15s;
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%;
+        flex-shrink: 0; background: transparent;
+        color: var(--spice-subtext, #b3b3b3); cursor: pointer;
+        transition: color .15s, background .15s, transform .1s;
       }
-      .ds3-collection-btn svg { width: 14px; height: 14px; color: #1ed760; flex-shrink: 0; }
+      .ds3-collection-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
       .ds3-collection-btn:hover {
-        color: #fff; border-color: #1ed760; background: rgba(30,215,96,.16); transform: scale(1.04);
+        color: #fff; background: rgba(255,255,255,.1); transform: scale(1.04);
       }
       .ds3-collection-btn:active { transform: scale(.96); }
 
@@ -3134,6 +3133,17 @@
     const uri = currentPageCollectionUri();
     const actionBar = document.querySelector(".main-actionBar-ActionBarRow");
     if (!uri || !actionBar) return;
+
+    // Spotify's own Download button occupies the spot users expect. Hide it and
+    // put the MP3 button in exactly that place instead of adding a second
+    // download control after the "more" menu.
+    const nativeDownload = actionBar.querySelector(
+      'button[aria-label="Download"]:not(.ds3-collection-btn)'
+    );
+    if (nativeDownload && nativeDownload.style.display !== "none") {
+      nativeDownload.style.display = "none";
+    }
+
     const existing = actionBar.querySelector(".ds3-collection-btn");
     if (existing && existing.dataset.dsUri === uri) return;
     if (existing) existing.remove();
@@ -3142,21 +3152,25 @@
     btn.type = "button";
     btn.className = "ds3-collection-btn";
     btn.dataset.dsUri = uri;
-    btn.innerHTML = `${ICON_DL}<span>MP3</span>`;
+    btn.innerHTML = ICON_DL;
     btn.title = isPlaylistUri(uri)
-      ? "Download Playlist into its own folder"
-      : "Download Album into its own folder";
-    btn.setAttribute("aria-label", btn.title);
+      ? "Download Playlist as MP3"
+      : "Download Album as MP3";
+    btn.setAttribute("aria-label", "Download");
     btn.addEventListener("click", (e) => {
       e.preventDefault(); e.stopPropagation();
       enqueueCollection(uri);
     });
 
-    const more = actionBar.querySelector('[data-testid="more-button"], button[aria-label*="More options" i], button[aria-haspopup="menu"]');
-    if (more && more.parentElement) {
-      more.parentElement.insertBefore(btn, more.nextSibling);
+    if (nativeDownload && nativeDownload.parentElement) {
+      nativeDownload.parentElement.insertBefore(btn, nativeDownload);
     } else {
-      actionBar.appendChild(btn);
+      const more = actionBar.querySelector('[data-testid="more-button"], button[aria-label*="More options" i], button[aria-haspopup="menu"]');
+      if (more && more.parentElement) {
+        more.parentElement.insertBefore(btn, more.nextSibling);
+      } else {
+        actionBar.appendChild(btn);
+      }
     }
   }
 
