@@ -440,8 +440,9 @@
       #ds3-player-btn.server-up::after { background: #1ed760; }
 
       .ds3-collection-btn {
-        display: inline-flex; align-items: center; justify-content: center;
-        width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%;
+        display: flex; align-items: center; justify-content: center;
+        align-self: center; margin: 0;
+        width: 32px; height: 56px; padding: 0; border: 0; border-radius: 50%;
         flex-shrink: 0; background: transparent;
         color: var(--spice-subtext, #b3b3b3); cursor: pointer;
         transition: color .15s, background .15s, transform .1s;
