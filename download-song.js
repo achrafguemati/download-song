@@ -660,7 +660,8 @@
     document.head.appendChild(s);
   }
 
-  const ICON_DL = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>`;
+  // Spotify's own download icon (circle + arrow), matching the native button.
+  const ICON_DL = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M1 12C1 5.925 5.925 1 12 1s11 4.925 11 11-4.925 11-11 11S1 18.075 1 12"></path><path d="M12 6.05a1 1 0 0 1 1 1v7.486l1.793-1.793a1 1 0 1 1 1.414 1.414L12 18.364l-4.207-4.207a1 1 0 1 1 1.414-1.414L11 14.536V7.05a1 1 0 0 1 1-1"></path></svg>`;
   const ICON_SPIN = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 4V2A10 10 0 0 0 2 12h2a8 8 0 0 1 8-8z"/></svg>`;
   const ICON_CHECK = `<svg width="16" height="16" viewBox="0 0 24 24" fill="#1ed760"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>`;
   const ICON_ERR = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 1 21h22L12 2zm1 15h-2v-2h2v2zm0-4h-2V9h2v4z"/></svg>`;
@@ -3061,6 +3062,7 @@
     btn.className = "ds3-row-btn";
     btn.dataset.dsUri = uri;
     btn.title = "Download as MP3";
+    btn.setAttribute("aria-label", "Download");
     btn.addEventListener("click", (e) => {
       e.preventDefault(); e.stopPropagation();
       enqueue(uri);
@@ -3144,6 +3146,7 @@
     btn.title = isPlaylistUri(uri)
       ? "Download Playlist into its own folder"
       : "Download Album into its own folder";
+    btn.setAttribute("aria-label", btn.title);
     btn.addEventListener("click", (e) => {
       e.preventDefault(); e.stopPropagation();
       enqueueCollection(uri);
@@ -3223,6 +3226,7 @@
     const btn = document.createElement("button");
     btn.id = "ds3-player-btn";
     btn.innerHTML = ICON_DL;
+    btn.setAttribute("aria-label", "Download");
     btn.title = "Download current song as MP3";
     btn.addEventListener("click", async () => {
       if (!serverUp) await refreshServerState();
